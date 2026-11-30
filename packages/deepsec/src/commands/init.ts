@@ -17,6 +17,7 @@ import { runSetupWorkflow, type SetupThrough } from "../setup/coordinator.js";
 import type { SupportedPackageManager } from "../setup/install.js";
 import { shouldUseHeadlessMode } from "../setup/interaction.js";
 import { acquireSetupLock } from "../setup/lock.js";
+import { runSetupNextStep, type SetupNextStep } from "../setup/next-step.js";
 import { persistedModelRoute, recordInitialModelRoute } from "../setup/persisted-route.js";
 import { buildSetupPlan } from "../setup/plan.js";
 import { deterministicVercelProjectName } from "../setup/project-name.js";
@@ -290,6 +291,7 @@ export async function initCommand(opts: InitOpts) {
     const releaseSetupLock = acquireSetupLock(workspaceDir);
     const abortController = new AbortController();
     let reporter: Awaited<ReturnType<typeof createSetupReporter>> | undefined;
+    let nextStep: SetupNextStep | undefined;
     try {
       reporter = await createSetupReporter({
         workspaceDir,
@@ -332,12 +334,16 @@ export async function initCommand(opts: InitOpts) {
         signal: abortController.signal,
         reporter,
       });
+      if (result.process && !headless && !opts.yes) {
+        nextStep = await reporter.chooseNextStep?.(result);
+      }
       await reporter.close("success");
       printSetupSummary(result, {
         workspaceDir,
         projectId: registered.id,
         logPath: reporter.logPath,
         outputMode,
+        nextStep,
       });
     } catch (error) {
       await reporter?.close(abortController.signal.aborted ? "cancelled" : "error");
@@ -348,6 +354,7 @@ export async function initCommand(opts: InitOpts) {
     } finally {
       releaseSetupLock();
     }
+    await runSetupNextStep(nextStep, { workspaceDir, projectId: registered.id });
     return;
   }
 

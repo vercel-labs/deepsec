@@ -135,6 +135,7 @@ describe("setup reporter", () => {
       "Coverage: 1/1 surfaces · 4/5 surface-file checks · 2/2 representatives",
     );
     expect(output).not.toContain("4/10 source files");
+    expect(output).toContain("expect false positives");
     expect(output).toContain("cd .deepsec");
     expect(output).toContain("pnpm deepsec revalidate");
     expect(output).toContain(
@@ -148,4 +149,55 @@ describe("setup reporter", () => {
     expect(output).toContain("xhigh");
     expect(output).toContain("$0.1250");
   });
+
+  it.each([
+    "revalidate",
+    "fix",
+  ] as const)("leaves the follow-up commands to the chosen %s step", (nextStep) => {
+    const output = summarize(2, nextStep);
+
+    expect(output).toContain("Deepsec found");
+    expect(output).not.toContain("Next: revalidate the findings");
+    expect(output).not.toContain("pnpm deepsec");
+    expect(output).toContain(".deepsec/data/app/INFO.md");
+  });
+
+  it("prints the follow-up commands when the results screen is exited", () => {
+    const output = summarize(2, "exit");
+
+    expect(output).toContain("Next: revalidate the findings");
+    expect(output).toContain("pnpm deepsec revalidate");
+    expect(output).toContain("pnpm deepsec export --only-true-positive");
+  });
+
+  it("suggests no follow-up when the run found nothing", () => {
+    const output = summarize(0);
+
+    expect(output).toContain("0 potential findings");
+    expect(output).not.toContain("Next: revalidate the findings");
+    expect(output).not.toContain("pnpm deepsec");
+    expect(output).toContain(".deepsec/data/app/INFO.md");
+  });
 });
+
+function summarize(findingCount: number, nextStep?: "revalidate" | "fix" | "exit"): string {
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  vi.spyOn(process, "cwd").mockReturnValue("/repo");
+  printSetupSummary(
+    {
+      state: { agent: { type: "codex", model: "gpt-5.6-sol" } },
+      coverage: { surfaces: [] },
+      processRunId: "run-1",
+      process: {
+        analysisCount: 4,
+        findingCount,
+        errorBatchCount: 0,
+        findingsBySeverity: findingCount > 0 ? { HIGH: findingCount } : {},
+        costUsd: 0.125,
+      },
+      generatedMatchers: { attempts: 0, accepted: [], rejected: [] },
+    } as unknown as SetupWorkflowResult,
+    { workspaceDir: "/repo/.deepsec", projectId: "app", nextStep },
+  );
+  return log.mock.calls.flat().join("\n");
+}

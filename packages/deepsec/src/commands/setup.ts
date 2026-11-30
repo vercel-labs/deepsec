@@ -7,6 +7,7 @@ import { runSetupWorkflow, type SetupThrough } from "../setup/coordinator.js";
 import type { SupportedPackageManager } from "../setup/install.js";
 import { shouldUseHeadlessMode } from "../setup/interaction.js";
 import { acquireSetupLock } from "../setup/lock.js";
+import { runSetupNextStep, type SetupNextStep } from "../setup/next-step.js";
 import { type ModelRouteCliOptions, modelRouteFromCli } from "../setup/options.js";
 import { deterministicVercelProjectName } from "../setup/project-name.js";
 import {
@@ -115,6 +116,7 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
   const abortController = new AbortController();
   const releaseSetupLock = acquireSetupLock(workspaceDir);
   let reporter: Awaited<ReturnType<typeof createSetupReporter>> | undefined;
+  let nextStep: SetupNextStep | undefined;
   try {
     reporter = await createSetupReporter({
       workspaceDir,
@@ -146,8 +148,17 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
       signal: abortController.signal,
       reporter,
     });
+    if (result.process && !headless && !options.yes) {
+      nextStep = await reporter.chooseNextStep?.(result);
+    }
     await reporter.close("success");
-    printSetupSummary(result, { workspaceDir, projectId, logPath: reporter.logPath, outputMode });
+    printSetupSummary(result, {
+      workspaceDir,
+      projectId,
+      logPath: reporter.logPath,
+      outputMode,
+      nextStep,
+    });
   } catch (error) {
     await reporter?.close(abortController.signal.aborted ? "cancelled" : "error");
     if (reporter?.logPath && outputMode === "human") {
@@ -157,4 +168,5 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
   } finally {
     releaseSetupLock();
   }
+  await runSetupNextStep(nextStep, { workspaceDir, projectId });
 }
