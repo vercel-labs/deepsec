@@ -40,7 +40,9 @@ left off. To cap what a run may spend or how long it may take:
 npx deepsec init --max-cost-usd 100 --max-duration 2h
 ```
 
-When the scan finishes, get a readable report:
+When the scan finishes, the dashboard stays open and offers to revalidate
+the findings or to print a prompt that has your coding agent fix them. To
+get a readable report yourself:
 
 ```bash
 cd .deepsec
