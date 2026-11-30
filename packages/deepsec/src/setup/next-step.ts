@@ -11,9 +11,6 @@ interface SetupNextStepOption {
   detail: string;
 }
 
-// The environment before setup added a gateway token, which a child would reuse past its expiry.
-const launchEnv = { ...process.env };
-
 export const setupNextSteps: SetupNextStepOption[] = [
   {
     step: "revalidate",
@@ -65,7 +62,6 @@ function runWorkspaceCommand(workspaceDir: string, args: string[]): number {
   const cli = path.join(workspaceDir, "node_modules", "deepsec", "dist", "cli.mjs");
   const { status } = spawnSync(process.execPath, [cli, ...args], {
     cwd: workspaceDir,
-    env: launchEnv,
     stdio: "inherit",
   });
   return status ?? 1;
