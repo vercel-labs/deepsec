@@ -92,44 +92,28 @@ describe("setup TUI", () => {
   });
 
   it("replaces the live panels with results and next steps when the run finishes", () => {
-    const output = renderResults({ selected: 0 });
+    const output = renderResults(0);
 
     expect(output.split("\n")).toHaveLength(28);
     expect(output).toContain("✓ Done in 2m 14s");
-    expect(output).toContain("48 potential findings in 75 investigated files");
+    expect(output).toContain("48 potential findings in 75 files");
     expect(output).toContain("CRIT 3  HIGH 15  MED 13  HBUG 5  BUG 12");
     expect(output).not.toContain("LOW");
     expect(output).toContain("gpt-5.6-sol · xhigh · $41.27");
     expect(output).toContain("❯ Revalidate the findings (recommended)");
     expect(output).toContain("  Fix them with your coding agent");
-    expect(output).toContain("These findings come from one investigation pass");
+    expect(output).toContain("Findings come from one investigation pass");
     expect(output).toContain("↑/↓ select · Enter confirm · q exit");
     expect(output).not.toContain("Logs");
     expect(output).not.toContain("Ctrl-C cancel safely");
   });
 
   it("explains the selected next step", () => {
-    const output = renderResults({ selected: 1 });
+    const output = renderResults(1);
 
     expect(output).toContain("❯ Fix them with your coding agent");
-    expect(output).toContain("Copies a prompt to the clipboard");
+    expect(output).toContain("Prints a prompt to paste into");
     expect(output).not.toContain("one investigation pass");
-  });
-
-  it("offers only an exit when the run found nothing", () => {
-    const output = renderResults({
-      findingCount: 0,
-      findingsBySeverity: {},
-      costUsd: 0,
-      selected: 0,
-    });
-
-    expect(output).toContain("No findings in 75 investigated files");
-    expect(output).toContain("gpt-5.6-sol · xhigh");
-    expect(output).not.toContain("$");
-    expect(output).toContain("❯ Exit");
-    expect(output).not.toContain("Revalidate");
-    expect(output).toContain("Enter exit");
   });
 
   it("selects and confirms a next step from the keyboard without cancelling the run", async () => {
@@ -140,7 +124,7 @@ describe("setup TUI", () => {
     const onChoose = vi.fn();
     const instance = render(
       createElement(Dashboard, {
-        snapshot: resultsSnapshot({ selected: 1 }),
+        snapshot: resultsSnapshot(1),
         onCancel,
         onScroll,
         onFollow: () => undefined,
@@ -177,7 +161,7 @@ describe("setup TUI", () => {
   });
 });
 
-function resultsSnapshot(results: Partial<NonNullable<TuiSnapshot["results"]>>): TuiSnapshot {
+function resultsSnapshot(selected: number): TuiSnapshot {
   const startedAt = new Date("2026-08-03T12:00:00Z").getTime();
   return {
     projectId: "app",
@@ -188,24 +172,25 @@ function resultsSnapshot(results: Partial<NonNullable<TuiSnapshot["results"]>>):
     logOffset: 0,
     verbose: false,
     results: {
-      findingCount: 48,
-      analysisCount: 75,
-      findingsBySeverity: { CRITICAL: 3, HIGH: 15, MEDIUM: 13, HIGH_BUG: 5, BUG: 12 },
-      model: "gpt-5.6-sol",
-      thinkingLevel: "xhigh",
-      costUsd: 41.27,
+      summary: {
+        findingCount: 48,
+        analysisCount: 75,
+        errorBatchCount: 0,
+        findingsBySeverity: { CRITICAL: 3, HIGH: 15, MEDIUM: 13, HIGH_BUG: 5, BUG: 12 },
+        costUsd: 41.27,
+      },
+      agent: { type: "codex", model: "gpt-5.6-sol", thinkingLevel: "xhigh" },
       finishedAt: startedAt + 134_000,
-      selected: 0,
-      ...results,
+      selected,
     },
   };
 }
 
-function renderResults(results: Partial<NonNullable<TuiSnapshot["results"]>>): string {
+function renderResults(selected: number): string {
   return stripVTControlCharacters(
     renderToString(
       createElement(Dashboard, {
-        snapshot: resultsSnapshot(results),
+        snapshot: resultsSnapshot(selected),
         onScroll: () => undefined,
         onFollow: () => undefined,
         onVerbose: () => undefined,

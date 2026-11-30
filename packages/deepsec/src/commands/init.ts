@@ -335,6 +335,8 @@ export async function initCommand(opts: InitOpts) {
         reporter,
       });
       if (result.process && !headless && !opts.yes) {
+        // Setup is done, so the open results screen must not block another run.
+        releaseSetupLock();
         nextStep = await reporter.chooseNextStep?.(result);
       }
       await reporter.close("success");
@@ -354,7 +356,7 @@ export async function initCommand(opts: InitOpts) {
     } finally {
       releaseSetupLock();
     }
-    await runSetupNextStep(nextStep, { workspaceDir, projectId: registered.id });
+    runSetupNextStep(nextStep, { workspaceDir, projectId: registered.id });
     return;
   }
 

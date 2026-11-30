@@ -75,28 +75,26 @@ tells you where to top up; re-run the same command afterwards.
 
 In an interactive terminal, deepsec shows its progress in a dashboard,
 which stays open after the AI review ends. It then shows how many
-potential findings the run produced at each severity and asks what to do
-next. Select an option with the arrow keys and press Enter:
+potential findings the run produced and asks what to do next. Select an
+option with the arrow keys and press Enter:
 
-- **Revalidate the findings** runs `pnpm deepsec revalidate` for the
-  project from `.deepsec/`. The findings come from one investigation
-  pass, so expect false positives. Revalidation re-reads the code behind
-  each finding, tries to describe a concrete attack, and records a
-  verdict such as true positive, false positive, or already fixed. It
-  costs about as much as the AI review. When it confirms findings,
-  deepsec prints a prompt for fixing them.
-- **Fix them with your coding agent** copies a prompt to the clipboard
-  and prints it. Paste the prompt into Claude Code, Cursor, Codex, or
-  another coding agent. It tells the agent to export the findings as
-  Markdown files, check each one against the code, and fix the real
-  ones.
+- **Revalidate the findings (recommended)** runs `pnpm deepsec revalidate` for the
+  project from `.deepsec/`. Findings come from one investigation pass,
+  so expect false positives. Revalidation re-reads the code behind each
+  finding, tries to describe a concrete attack, and records a verdict
+  such as true positive, false positive, or already fixed. It costs
+  about as much as the AI review.
+- **Fix them with your coding agent** prints a prompt to paste into
+  Claude Code, Cursor, Codex, or another coding agent. The prompt tells
+  the agent to export the findings as Markdown files, check each one
+  against the code, and fix the real ones. Deepsec prints the same
+  prompt after a revalidation.
 - **Exit** closes the dashboard and prints both steps as commands you
   can run later.
 
-When the run produces no findings, **Exit** is the only option. Deepsec
-skips this screen when you pass `--yes`, `--headless`, or `--no-tui`, and
-when no terminal is attached. The run then ends with the summary that
-**Exit** prints.
+Deepsec skips this screen when you pass `--yes`, `--headless`, or
+`--no-tui`, and when no terminal is attached. The run then ends with
+the summary that **Exit** prints.
 
 ## Reading your results
 

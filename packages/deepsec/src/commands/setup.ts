@@ -149,6 +149,8 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
       reporter,
     });
     if (result.process && !headless && !options.yes) {
+      // Setup is done, so the open results screen must not block another run.
+      releaseSetupLock();
       nextStep = await reporter.chooseNextStep?.(result);
     }
     await reporter.close("success");
@@ -168,5 +170,5 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
   } finally {
     releaseSetupLock();
   }
-  await runSetupNextStep(nextStep, { workspaceDir, projectId });
+  runSetupNextStep(nextStep, { workspaceDir, projectId });
 }

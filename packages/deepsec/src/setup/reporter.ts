@@ -374,11 +374,10 @@ export function printSetupSummary(
     `${DIM}Analysis: ${result.state.agent.model}${result.state.agent.thinkingLevel ? ` · ${result.state.agent.thinkingLevel}` : ""} · $${processResult.costUsd.toFixed(4)} · run ${result.processRunId}${RESET}`,
   );
 
-  const stepsPending = options.nextStep !== "revalidate" && options.nextStep !== "fix";
-  if (processResult.findingCount > 0 && stepsPending) {
+  if (options.nextStep !== "revalidate" && options.nextStep !== "fix") {
     console.log(`\n${BOLD}Next: revalidate the findings${RESET}`);
     console.log(
-      `${DIM}These findings come from one investigation pass, so expect false positives.${RESET}`,
+      `${DIM}Findings come from one investigation pass, so expect false positives.${RESET}`,
     );
     console.log(
       `${DIM}Revalidation re-reads the code behind each one and records a verdict.${RESET}`,
