@@ -1,5 +1,10 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { acquireSetupLock } from "../setup/lock.js";
 import { buildFixPrompt, runSetupNextStep, setupNextSteps } from "../setup/next-step.js";
+import { SetupProtocolError } from "../setup/protocol.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -12,6 +17,15 @@ function run(step: "revalidate" | "fix" | "exit" | undefined, status = 0) {
   const runCommand = vi.fn((_workspaceDir: string, _args: string[]) => status);
   runSetupNextStep(step, { workspaceDir: "/repo/.deepsec", projectId: "app", runCommand });
   return { output: log.mock.calls.flat().join("\n"), runCommand };
+}
+
+function workspaceWithCli(source: string): string {
+  vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-next-step-"));
+  const dist = path.join(workspace, "node_modules", "deepsec", "dist");
+  fs.mkdirSync(dist, { recursive: true });
+  fs.writeFileSync(path.join(dist, "cli.mjs"), source);
+  return workspace;
 }
 
 describe("setup next step", () => {
@@ -71,5 +85,31 @@ describe("setup next step", () => {
     expect(output).toContain("Revalidation stopped before it finished");
     expect(output).toContain("cd .deepsec && pnpm deepsec revalidate --project-id app");
     expect(output).not.toContain("pnpm deepsec export");
+  });
+
+  it("holds the setup lock during the revalidation and turns a signal into an exit code", () => {
+    const workspace = workspaceWithCli(
+      [
+        'import fs from "node:fs";',
+        'if (!fs.existsSync(".deepsec-setup.lock")) process.exit(3);',
+        'process.kill(process.pid, "SIGTERM");',
+        "setTimeout(() => undefined, 10_000);",
+      ].join("\n"),
+    );
+
+    runSetupNextStep("revalidate", { workspaceDir: workspace, projectId: "app" });
+
+    expect(process.exitCode).toBe(143);
+    expect(fs.existsSync(path.join(workspace, ".deepsec-setup.lock"))).toBe(false);
+  });
+
+  it("doesn't revalidate while another setup holds the workspace", () => {
+    const workspace = workspaceWithCli("process.exit(0);");
+    const release = acquireSetupLock(workspace);
+
+    expect(() =>
+      runSetupNextStep("revalidate", { workspaceDir: workspace, projectId: "app" }),
+    ).toThrow(SetupProtocolError);
+    release();
   });
 });

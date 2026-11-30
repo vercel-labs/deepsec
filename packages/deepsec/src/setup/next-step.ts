@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { constants } from "node:os";
 import path from "node:path";
 import { BOLD, CYAN, DIM, RESET, YELLOW } from "../formatters.js";
+import { acquireSetupLock } from "./lock.js";
 import { relativeDisplayPath, shellPath } from "./reporter.js";
 
 export type SetupNextStep = "revalidate" | "fix" | "exit";
@@ -60,11 +62,17 @@ export function buildFixPrompt(options: {
 
 function runWorkspaceCommand(workspaceDir: string, args: string[]): number {
   const cli = path.join(workspaceDir, "node_modules", "deepsec", "dist", "cli.mjs");
-  const { status } = spawnSync(process.execPath, [cli, ...args], {
-    cwd: workspaceDir,
-    stdio: "inherit",
-  });
-  return status ?? 1;
+  // The results screen gave up the setup lock, so another setup may have started since.
+  const releaseSetupLock = acquireSetupLock(workspaceDir);
+  try {
+    const { status, signal } = spawnSync(process.execPath, [cli, ...args], {
+      cwd: workspaceDir,
+      stdio: "inherit",
+    });
+    return status ?? (signal ? 128 + constants.signals[signal] : 1);
+  } finally {
+    releaseSetupLock();
+  }
 }
 
 export function runSetupNextStep(
