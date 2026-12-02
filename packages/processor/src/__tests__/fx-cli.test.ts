@@ -290,12 +290,13 @@ describe("FxAgentPlugin.investigate with incomplete turns", () => {
   let log: string;
   let previousBin: string | undefined;
 
-  const INTERRUPTED = "the turn ended before the model finished";
+  type Failure = { result: Record<string, unknown>; stderr?: string };
+  const INTERRUPTED: Failure = { result: { error: "the turn ended before the model finished" } };
 
-  // A fake `fx` whose first `failures` main calls end incomplete: exit 1
-  // with a JSON result whose output is a progress note that mentions "[]".
-  // Later calls answer normally.
-  function installFake(failures: number, error = INTERRUPTED) {
+  // A fake `fx` whose first `failures` main calls fail: exit 1 with a JSON
+  // result whose output is a progress note that mentions "[]", plus the
+  // failure's fields and stderr. Later calls answer normally.
+  function installFake(failures: number, failure = INTERRUPTED) {
     const fake = path.join(dir, "fx");
     writeFileSync(
       fake,
@@ -307,7 +308,8 @@ const followUp = args.includes("--resume");
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ followUp, home: process.env.HOME }) + "\\n");
 const mainCalls = fs.readFileSync(${JSON.stringify(log)}, "utf8").trim().split("\\n").map(JSON.parse).filter((c) => !c.followUp).length;
 if (!followUp && mainCalls <= ${failures}) {
-  process.stdout.write(JSON.stringify({ exit_code: 1, error: ${JSON.stringify(error)}, output: "Checked the allowlist; it is [] so far.", session_id: "sess-flagged", usage: { input_tokens: 100, output_tokens: 10 } }));
+  process.stderr.write(${JSON.stringify(failure.stderr ?? "")});
+  process.stdout.write(JSON.stringify({ exit_code: 1, ...${JSON.stringify(failure.result)}, output: "Checked the allowlist; it is [] so far.", session_id: "sess-flagged", usage: { input_tokens: 100, output_tokens: 10 } }));
   process.exit(1);
 }
 const answer = followUp
@@ -369,8 +371,28 @@ process.stdout.write(JSON.stringify({ exit_code: 0, final_output: answer, sessio
     expect(out.meta.costUsd).toBeCloseTo(1300 * 0.000002 + 410 * 0.00001 + 800 * 0.0000002, 10);
   });
 
-  it("hands a content-filter block to the processor instead of retrying the batch", async () => {
-    installFake(99, FLAGGED);
+  // Released fx reports a provider's cyber policy block only in a stderr
+  // notice; fx with a cyber_policy cause (vercel-labs/fx#2273) also reports
+  // it in `recovery`.
+  it.each<[string, Failure]>([
+    [
+      "a stderr notice",
+      { result: { error: "ModelError" }, stderr: `[notice] cyber_policy: ${FLAGGED}\n` },
+    ],
+    [
+      "recovery",
+      {
+        result: {
+          recovery: {
+            state: "failed",
+            cause: "cyber_policy",
+            message: `⚠ Blocked by the provider's cyber policy · cyber_policy: ${FLAGGED}`,
+          },
+        },
+      },
+    ],
+  ])("hands a content-filter block reported in %s to the processor instead of retrying the batch", async (_, failure) => {
+    installFake(99, failure);
     await expect(drain(investigate())).rejects.toBeInstanceOf(ContentFilteredError);
     expect(calls().filter((c) => !c.followUp)).toHaveLength(1);
   });
