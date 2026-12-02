@@ -17,6 +17,7 @@ import { runSetupWorkflow, type SetupThrough } from "../setup/coordinator.js";
 import type { SupportedPackageManager } from "../setup/install.js";
 import { shouldUseHeadlessMode } from "../setup/interaction.js";
 import { acquireSetupLock } from "../setup/lock.js";
+import { runSetupNextStep, type SetupNextStep } from "../setup/next-step.js";
 import { assertFxSetupRoute } from "../setup/options.js";
 import {
   persistedModelRoute,
@@ -307,6 +308,7 @@ export async function initCommand(opts: InitOpts) {
     const releaseSetupLock = acquireSetupLock(workspaceDir);
     const abortController = new AbortController();
     let reporter: Awaited<ReturnType<typeof createSetupReporter>> | undefined;
+    let nextStep: SetupNextStep | undefined;
     try {
       reporter = await createSetupReporter({
         workspaceDir,
@@ -349,12 +351,18 @@ export async function initCommand(opts: InitOpts) {
         signal: abortController.signal,
         reporter,
       });
+      if (result.process && !headless && !opts.yes) {
+        // Setup is done, so the open results screen must not block another run.
+        releaseSetupLock();
+        nextStep = await reporter.chooseNextStep?.(result);
+      }
       await reporter.close("success");
       printSetupSummary(result, {
         workspaceDir,
         projectId: registered.id,
         logPath: reporter.logPath,
         outputMode,
+        nextStep,
       });
     } catch (error) {
       await reporter?.close(abortController.signal.aborted ? "cancelled" : "error");
@@ -365,6 +373,7 @@ export async function initCommand(opts: InitOpts) {
     } finally {
       releaseSetupLock();
     }
+    runSetupNextStep(nextStep, { workspaceDir, projectId: registered.id });
     return;
   }
 

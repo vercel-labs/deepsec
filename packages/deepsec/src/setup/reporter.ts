@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Severity } from "@deepsec/core";
 import { BOLD, CYAN, DIM, GREEN, RESET, severityColor, YELLOW } from "../formatters.js";
 import type { SetupWorkflowResult } from "./coordinator.js";
+import type { SetupNextStep } from "./next-step.js";
 import { normalizeTerminalLine } from "./output.js";
 import type { SetupOutputMode } from "./protocol.js";
 import type { SetupPhase } from "./state.js";
@@ -42,6 +43,7 @@ export interface SetupReporter {
   readonly logPath?: string;
   emit(event: SetupEvent): void;
   suspend<T>(work: () => Promise<T>): Promise<T>;
+  chooseNextStep?(result: SetupWorkflowResult): Promise<SetupNextStep>;
   close(result: "success" | "error" | "cancelled"): Promise<void>;
 }
 
@@ -218,11 +220,11 @@ function summaryRow(columns: string[], widths: number[], rightAligned: number[] 
     .join(" │ ")} │`;
 }
 
-function relativeDisplayPath(file: string, cwd: string): string {
+export function relativeDisplayPath(file: string, cwd: string): string {
   return (path.relative(cwd, file) || ".").split(path.sep).join("/");
 }
 
-function shellPath(file: string): string {
+export function shellPath(file: string): string {
   if (/^[A-Za-z0-9_./-]+$/.test(file)) return file;
   return `'${file.replaceAll("'", `'\\''`)}'`;
 }
@@ -239,6 +241,7 @@ export function printSetupSummary(
     projectId: string;
     logPath?: string;
     outputMode?: SetupOutputMode;
+    nextStep?: SetupNextStep;
   },
 ): void {
   const cwd = process.cwd();
@@ -371,16 +374,23 @@ export function printSetupSummary(
     `${DIM}Analysis: ${result.state.agent.model}${result.state.agent.thinkingLevel ? ` · ${result.state.agent.thinkingLevel}` : ""} · $${processResult.costUsd.toFixed(4)} · run ${result.processRunId}${RESET}`,
   );
 
-  console.log(`\n${BOLD}Next: revalidate the findings${RESET}`);
-  console.log(`${DIM}Use AI to confirm true positives and remove false positives.${RESET}`);
-  if (workspacePath !== ".") console.log(`  ${CYAN}cd ${shellPath(workspacePath)}${RESET}`);
-  console.log(`  ${CYAN}pnpm deepsec revalidate${RESET}`);
+  if (options.nextStep !== "revalidate" && options.nextStep !== "fix") {
+    console.log(`\n${BOLD}Next: revalidate the findings${RESET}`);
+    console.log(
+      `${DIM}Findings come from one investigation pass, so expect false positives.${RESET}`,
+    );
+    console.log(
+      `${DIM}Revalidation re-reads the code behind each one and records a verdict.${RESET}`,
+    );
+    if (workspacePath !== ".") console.log(`  ${CYAN}cd ${shellPath(workspacePath)}${RESET}`);
+    console.log(`  ${CYAN}pnpm deepsec revalidate${RESET}`);
 
-  console.log(`\n${BOLD}Export the confirmed findings${RESET}`);
-  console.log(
-    `  ${CYAN}pnpm deepsec export --only-true-positive --format md-dir --out ${shellPath(exportPathFromWorkspace)}${RESET}`,
-  );
-  console.log(`  ${GREEN}→ ${BOLD}${outputPath}/${RESET}`);
+    console.log(`\n${BOLD}Export the confirmed findings${RESET}`);
+    console.log(
+      `  ${CYAN}pnpm deepsec export --only-true-positive --format md-dir --out ${shellPath(exportPathFromWorkspace)}${RESET}`,
+    );
+    console.log(`  ${GREEN}→ ${BOLD}${outputPath}/${RESET}`);
+  }
 
   console.log(`\n${BOLD}Setup files${RESET}`);
   console.log(

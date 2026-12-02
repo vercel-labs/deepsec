@@ -135,6 +135,7 @@ describe("setup reporter", () => {
       "Coverage: 1/1 surfaces · 4/5 surface-file checks · 2/2 representatives",
     );
     expect(output).not.toContain("4/10 source files");
+    expect(output).toContain("expect false positives");
     expect(output).toContain("cd .deepsec");
     expect(output).toContain("pnpm deepsec revalidate");
     expect(output).toContain(
@@ -147,5 +148,35 @@ describe("setup reporter", () => {
     expect(output).toContain("gpt-5.6-sol");
     expect(output).toContain("xhigh");
     expect(output).toContain("$0.1250");
+  });
+
+  it.each([
+    "revalidate",
+    "fix",
+  ] as const)("leaves the follow-up commands to the chosen %s step", (nextStep) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(process, "cwd").mockReturnValue("/repo");
+    printSetupSummary(
+      {
+        state: { agent: { type: "codex", model: "gpt-5.6-sol" } },
+        coverage: { surfaces: [] },
+        processRunId: "run-1",
+        process: {
+          analysisCount: 4,
+          findingCount: 2,
+          errorBatchCount: 0,
+          findingsBySeverity: { HIGH: 2 },
+          costUsd: 0.125,
+        },
+        generatedMatchers: { attempts: 0, accepted: [], rejected: [] },
+      } as unknown as SetupWorkflowResult,
+      { workspaceDir: "/repo/.deepsec", projectId: "app", nextStep },
+    );
+
+    const output = log.mock.calls.flat().join("\n");
+    expect(output).toContain("Deepsec found");
+    expect(output).not.toContain("Next: revalidate the findings");
+    expect(output).not.toContain("pnpm deepsec");
+    expect(output).toContain(".deepsec/data/app/INFO.md");
   });
 });

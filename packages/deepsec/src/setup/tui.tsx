@@ -1,6 +1,8 @@
 import { Box, type Instance, render, Text, useInput, useWindowSize } from "ink";
 // biome-ignore lint/correctness/noUnusedImports: root-level tsx uses the classic JSX runtime.
 import React from "react";
+import type { SetupWorkflowResult } from "./coordinator.js";
+import { type SetupNextStep, setupNextSteps } from "./next-step.js";
 import {
   formatDuration,
   PersistentSetupReporter,
@@ -34,7 +36,27 @@ export interface TuiSnapshot {
   logOffset: number;
   verbose: boolean;
   result?: "success" | "error" | "cancelled";
+  results?: TuiResults;
 }
+
+interface TuiResults {
+  summary: NonNullable<SetupWorkflowResult["process"]>;
+  agent: SetupWorkflowResult["state"]["agent"];
+  finishedAt: number;
+  selected: number;
+}
+
+const SEVERITIES = [
+  ["CRITICAL", "CRIT"],
+  ["HIGH", "HIGH"],
+  ["MEDIUM", "MED"],
+  ["HIGH_BUG", "HBUG"],
+  ["BUG", "BUG"],
+  ["LOW", "LOW"],
+];
+
+// An Enter meant for the running dashboard must not start a paid revalidation.
+const RESULTS_INPUT_DELAY_MS = 750;
 
 interface TerminalInput {
   setRawMode?: (mode: boolean) => unknown;
@@ -56,12 +78,88 @@ function statusGlyph(status: PhaseStatus | undefined): { glyph: string; color?: 
   return { glyph: "○", color: "gray" };
 }
 
+// Ink wraps without trimming, so a wrapped line can start with a space.
+function wrapWords(text: string, width: number): string[] {
+  const lines: string[] = [];
+  for (const word of text.split(" ")) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && last.length + 1 + word.length <= width) {
+      lines[lines.length - 1] = `${last} ${word}`;
+    } else {
+      lines.push(word);
+    }
+  }
+  return lines;
+}
+
+function Results({ results, width }: { results: TuiResults; width: number }) {
+  const { summary, agent } = results;
+  const severities = SEVERITIES.filter(([severity]) => summary.findingsBySeverity[severity])
+    .map(([severity, label]) => `${label} ${summary.findingsBySeverity[severity]}`)
+    .join("  ");
+  const analysis = [
+    agent.model,
+    agent.thinkingLevel,
+    summary.costUsd > 0 ? `$${summary.costUsd.toFixed(2)}` : undefined,
+  ].filter(Boolean);
+  return (
+    <Box
+      flexDirection="column"
+      flexGrow={1}
+      flexBasis={0}
+      paddingX={1}
+      overflow="hidden"
+      borderStyle="round"
+      borderColor="gray"
+    >
+      <Box flexDirection="column" flexShrink={0}>
+        <Text bold>Results</Text>
+        <Text wrap="truncate-end">
+          <Text bold color="yellow">
+            {summary.findingCount} potential {summary.findingCount === 1 ? "finding" : "findings"}
+          </Text>{" "}
+          in {summary.analysisCount} {summary.analysisCount === 1 ? "file" : "files"}
+        </Text>
+        {severities ? <Text wrap="truncate-end">{severities}</Text> : null}
+        <Text dimColor wrap="truncate-end">
+          {analysis.join(" · ")}
+        </Text>
+      </Box>
+      <Box marginTop={1} flexDirection="column" flexShrink={0}>
+        <Text bold>Next step</Text>
+        {setupNextSteps.map((option, index) => {
+          const selected = index === results.selected;
+          return (
+            <Text
+              key={option.step}
+              bold={selected}
+              color={selected ? "cyan" : undefined}
+              wrap="truncate-end"
+            >
+              {selected ? "❯" : " "} {option.label}
+            </Text>
+          );
+        })}
+      </Box>
+      <Box marginTop={1} flexDirection="column" flexShrink={0}>
+        {wrapWords(setupNextSteps[results.selected]?.detail ?? "", width).map((line) => (
+          <Text key={line} wrap="truncate-end">
+            {line}
+          </Text>
+        ))}
+      </Box>
+    </Box>
+  );
+}
+
 export function Dashboard({
   snapshot,
   onCancel,
   onScroll,
   onFollow,
   onVerbose,
+  onSelect,
+  onChoose,
   terminalSize,
 }: {
   snapshot: TuiSnapshot;
@@ -69,18 +167,26 @@ export function Dashboard({
   onScroll: (delta: number) => void;
   onFollow: () => void;
   onVerbose: () => void;
+  onSelect?: (delta: number) => void;
+  onChoose?: (step: SetupNextStep) => void;
   terminalSize?: { columns: number; rows: number };
 }) {
   const windowSize = useWindowSize();
   const { columns, rows } = terminalSize ?? windowSize;
+  const results = snapshot.results;
   useInput((input, key) => {
-    if (key.ctrl && input === "c") onCancel?.();
+    if (results) {
+      if (key.upArrow) onSelect?.(-1);
+      else if (key.downArrow) onSelect?.(1);
+      else if (key.return) onChoose?.(setupNextSteps[results.selected]?.step ?? "exit");
+      else if (input === "q" || key.escape || (key.ctrl && input === "c")) onChoose?.("exit");
+    } else if (key.ctrl && input === "c") onCancel?.();
     else if (key.upArrow) onScroll(1);
     else if (key.downArrow) onScroll(-1);
     else if (key.end) onFollow();
     else if (input === "v") onVerbose();
   });
-  const elapsed = formatDuration(Date.now() - snapshot.startedAt);
+  const elapsed = formatDuration((results?.finishedAt ?? Date.now()) - snapshot.startedAt);
   const eligibleLogs = snapshot.logs.filter((line) => snapshot.verbose || line.level !== "debug");
   const logEnd = Math.max(0, eligibleLogs.length - snapshot.logOffset);
   const metricEntries = Object.entries(snapshot.metrics).slice(-5);
@@ -102,7 +208,14 @@ export function Dashboard({
         <Text bold color="cyan">
           deepsec setup · {snapshot.projectId}
         </Text>
-        <Text dimColor>{elapsed}</Text>
+        {results ? (
+          <Text>
+            <Text color="green">✓ Done</Text>
+            <Text dimColor> in {elapsed}</Text>
+          </Text>
+        ) : (
+          <Text dimColor>{elapsed}</Text>
+        )}
       </Box>
       <Box marginTop={1} gap={1} flexGrow={1} overflow="hidden">
         <Box
@@ -128,47 +241,55 @@ export function Dashboard({
             );
           })}
         </Box>
-        <Box flexDirection="column" flexGrow={1} overflow="hidden">
-          <Box flexDirection="column" paddingX={1} borderStyle="round" borderColor="gray">
-            <Text bold>Current</Text>
-            <Text color="cyan">
-              {snapshot.activePhase ? phaseLabel(snapshot.activePhase) : "Preparing"}
-            </Text>
-            {snapshot.activeMessage ? <Text>{snapshot.activeMessage}</Text> : null}
-            {metricEntries.map(([name, value]) => (
-              <Text key={name}>
-                {name}: {value}
+        {results ? (
+          <Results results={results} width={currentContentWidth} />
+        ) : (
+          <Box flexDirection="column" flexGrow={1} overflow="hidden">
+            <Box flexDirection="column" paddingX={1} borderStyle="round" borderColor="gray">
+              <Text bold>Current</Text>
+              <Text color="cyan">
+                {snapshot.activePhase ? phaseLabel(snapshot.activePhase) : "Preparing"}
               </Text>
-            ))}
+              {snapshot.activeMessage ? <Text>{snapshot.activeMessage}</Text> : null}
+              {metricEntries.map(([name, value]) => (
+                <Text key={name}>
+                  {name}: {value}
+                </Text>
+              ))}
+            </Box>
+            <Box
+              marginTop={1}
+              flexDirection="column"
+              flexGrow={1}
+              minHeight={3}
+              paddingX={1}
+              overflow="hidden"
+              borderStyle="round"
+              borderColor="gray"
+            >
+              <Text bold>Logs</Text>
+              {visibleLogs.length === 0 ? <Text dimColor>Waiting for activity…</Text> : null}
+              {visibleLogs.map((line) => (
+                <Text
+                  key={line.id}
+                  wrap="truncate-end"
+                  color={line.level === "warn" ? "yellow" : undefined}
+                  dimColor={line.level === "debug"}
+                >
+                  {line.message}
+                </Text>
+              ))}
+            </Box>
           </Box>
-          <Box
-            marginTop={1}
-            flexDirection="column"
-            flexGrow={1}
-            minHeight={3}
-            paddingX={1}
-            overflow="hidden"
-            borderStyle="round"
-            borderColor="gray"
-          >
-            <Text bold>Logs</Text>
-            {visibleLogs.length === 0 ? <Text dimColor>Waiting for activity…</Text> : null}
-            {visibleLogs.map((line) => (
-              <Text
-                key={line.id}
-                wrap="truncate-end"
-                color={line.level === "warn" ? "yellow" : undefined}
-                dimColor={line.level === "debug"}
-              >
-                {line.message}
-              </Text>
-            ))}
-          </Box>
-        </Box>
+        )}
       </Box>
-      <Text dimColor>
-        ↑/↓ logs · End follow · v {snapshot.verbose ? "normal" : "verbose"} · Ctrl-C cancel safely
-      </Text>
+      {results ? (
+        <Text dimColor>↑/↓ select · Enter confirm · q exit</Text>
+      ) : (
+        <Text dimColor>
+          ↑/↓ logs · End follow · v {snapshot.verbose ? "normal" : "verbose"} · Ctrl-C cancel safely
+        </Text>
+      )}
     </Box>
   );
 }
@@ -181,6 +302,7 @@ export class InkSetupReporter extends PersistentSetupReporter {
   private suspended = false;
   private nextLogId = 0;
   private snapshot: TuiSnapshot;
+  private choose?: (step: SetupNextStep) => void;
 
   constructor(options: {
     workspaceDir: string;
@@ -267,8 +389,29 @@ export class InkSetupReporter extends PersistentSetupReporter {
           this.snapshot.verbose = !this.snapshot.verbose;
           this.instance?.rerender(this.view());
         }}
+        onSelect={(delta) => {
+          const results = this.snapshot.results;
+          if (!results) return;
+          const count = setupNextSteps.length;
+          results.selected = (results.selected + delta + count) % count;
+          this.instance?.rerender(this.view());
+        }}
+        onChoose={(step) => this.choose?.(step)}
       />
     );
+  }
+
+  chooseNextStep(result: SetupWorkflowResult): Promise<SetupNextStep> {
+    const summary = result.process;
+    if (!summary || !this.instance) return Promise.resolve("exit");
+    const finishedAt = Date.now();
+    this.snapshot.results = { summary, agent: result.state.agent, finishedAt, selected: 0 };
+    return new Promise((resolve) => {
+      this.choose = (step) => {
+        if (Date.now() - finishedAt >= RESULTS_INPUT_DELAY_MS) resolve(step);
+      };
+      this.instance?.rerender(this.view());
+    });
   }
 
   private enter(): void {
