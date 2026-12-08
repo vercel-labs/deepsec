@@ -58,8 +58,8 @@ importers:
         specifier: ^0.170.0
         version: 0.170.0
       '@vercel/oidc':
-        specifier: ^3.4.0
-        version: 3.4.0
+        specifier: ^5.0.2
+        version: 5.0.2
       '@vercel/sandbox':
         specifier: ^1.9.0
         version: 1.10.0
@@ -6028,8 +6028,22 @@ packages:
       zod: 4.1.11
     dev: false
 
+  /@vercel/cli-config@0.5.0:
+    resolution: {integrity: sha512-ERn+yBAmw/SpMRZnA1CAIUxG2RfA+KbQqLtN41AltXxZSyTDVHfXoZprmXrCVIEQmYdWOQ7grmfyESTAS+K7yA==}
+    dependencies:
+      xdg-app-paths: 5.1.0
+      zod: 4.6.7
+    dev: false
+
   /@vercel/cli-exec@1.0.0:
     resolution: {integrity: sha512-kQF8LGie/Hbdq9/psJxLE7owRTcqMQMhgybU04gCeR7cbQAr5t8OrjefDNColJv1QSSucFt4pLwRiARVmlOnug==}
+    engines: {node: '>= 18'}
+    dependencies:
+      execa: 5.1.1
+    dev: false
+
+  /@vercel/cli-exec@1.1.0:
+    resolution: {integrity: sha512-g7i9LUiBddzrXTi26DzMMbqcFGsKT++2f4ju+JjCVdpMFzVQz/K2eoossmvq0Ca7KryE4hpHcSAE2vY8fWct5Q==}
     engines: {node: '>= 18'}
     dependencies:
       execa: 5.1.1
@@ -6107,11 +6121,6 @@ packages:
     engines: {node: '>= 20'}
     dev: false
 
-  /@vercel/oidc@3.4.0:
-    resolution: {integrity: sha512-p0sKfHkfRmMaqqDwNL4tjnX9TgRrLMlEtUjIxfrEns8pOxz1R9ztqOVI+ehqiq93/2/HnfPe/UBZkfAZwnx0UA==}
-    engines: {node: '>= 20'}
-    dev: false
-
   /@vercel/oidc@3.8.1:
     resolution: {integrity: sha512-ufdalm2MWOYksyj8KVpWjoOFPJO6zoYpuyvIggIQ2bB0CFCjTCiTkGXHqAKwG77GVRjOaN3/8S5ITlZpXWmqOw==}
     engines: {node: '>= 20'}
@@ -6119,6 +6128,14 @@ packages:
       '@vercel/cli-config': 0.2.1
       '@vercel/cli-exec': 1.0.0
       jose: 5.10.0
+    dev: false
+
+  /@vercel/oidc@5.0.2:
+    resolution: {integrity: sha512-ZCwJ923DzaGq+j5B0LB1cTacQ+kCp9q6QbHkEeRvaDmrYKSBHouzHTEzwjEajpfB/+hw9qKSAD4cQUBTBzSbaw==}
+    engines: {node: '>= 20'}
+    dependencies:
+      '@vercel/cli-config': 0.5.0
+      '@vercel/cli-exec': 1.1.0
     dev: false
 
   /@vercel/sandbox@1.10.0:
@@ -13380,6 +13397,10 @@ packages:
 
   /zod@4.4.3:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
+    dev: false
+
+  /zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
     dev: false
 
   /zwitch@2.0.4:
