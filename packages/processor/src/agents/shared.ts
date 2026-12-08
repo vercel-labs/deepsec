@@ -300,6 +300,112 @@ export class ContentFilterBrake {
   }
 }
 
+// --- Policy refusal --------------------------------------------------------
+
+/**
+ * Hard provider refusals (safety policy), distinct from quota: the provider
+ * declined the request itself, so the agent never produced findings JSON.
+ *   - `anthropic-usage-policy` — Claude Code usage-policy (AUP) block
+ *   - `openai-safety-system`   — OpenAI `invalid_prompt` / safety-system prose
+ *   - `content-policy`         — generic `content_policy_violation` envelope
+ */
+type RefusalSource = "anthropic-usage-policy" | "openai-safety-system" | "content-policy";
+
+/**
+ * Classify agent output as a hard provider policy refusal, or `undefined`.
+ *
+ * Matching is intentionally strict — the opposite trade-off from
+ * `classifyQuotaError`: a false positive here would relabel ordinary
+ * malformed JSON as "the model declined" (zero coverage over the batch),
+ * which is worse than the status quo. Misses fall through to the existing
+ * fail-loud parse error, which stays accurate.
+ */
+export function classifyPolicyRefusal(msg: string): RefusalSource | undefined {
+  if (!msg) return undefined;
+  const payload = extractAgentJsonPayload(msg).replace(
+    /^(?:API )?Error:\s*(?:\d{3}\s+)?(?=\{)/i,
+    "",
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    // Finding evidence is data; classify only prose outside JSON candidates.
+    if (payload.startsWith("{")) return undefined;
+    const candidate = extractArrayCandidateForRepair(payload);
+    const prose = candidate.startsWith("[") ? payload.slice(0, payload.indexOf(candidate)) : msg;
+    return classifyPolicyRefusalMessage(prose);
+  }
+
+  if (typeof parsed === "string") return classifyPolicyRefusalMessage(parsed);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("error" in parsed)) {
+    return undefined;
+  }
+  const error = parsed.error;
+  if (!error || typeof error !== "object" || Array.isArray(error)) return undefined;
+  const fields = error as Record<string, unknown>;
+  if (fields.code === "invalid_prompt" || fields.type === "invalid_prompt") {
+    return "openai-safety-system";
+  }
+  if (fields.code === "content_policy_violation" || fields.type === "content_policy_violation") {
+    return "content-policy";
+  }
+  return typeof fields.message === "string"
+    ? classifyPolicyRefusalMessage(fields.message)
+    : undefined;
+}
+
+/** The prefix the Claude Code CLI puts in front of an API error, such as `API Error: 400 `. */
+const PROVIDER_ERROR_PREFIX = /^(?:API )?Error:\s*(?:\d{3}\s+)?/i;
+
+/**
+ * Refusal wording as providers send it. Each pattern is one phrase anchored
+ * at the start of the message, so an analysis that quotes refusal text later
+ * in its output, or mentions both halves of a phrase separately, doesn't match.
+ */
+const POLICY_REFUSAL_PHRASES: ReadonlyArray<readonly [RegExp, RefusalSource]> = [
+  // "API Error: Claude Code is unable to respond to this request, which
+  // appears to violate our Usage Policy (https://www.anthropic.com/legal/aup)."
+  [
+    /^(?:claude(?: code)? is )?unable to respond to this request, which appears to violate our usage polic/i,
+    "anthropic-usage-policy",
+  ],
+  // "Your request was rejected as a result of our safety system."
+  [
+    /^(?:(?:the|this|your) )?(?:request|prompt) was rejected as a result of our safety system/i,
+    "openai-safety-system",
+  ],
+];
+
+function classifyPolicyRefusalMessage(msg: string): RefusalSource | undefined {
+  const lead = msg.trimStart().replace(PROVIDER_ERROR_PREFIX, "");
+  for (const [phrase, source] of POLICY_REFUSAL_PHRASES) {
+    if (phrase.test(lead)) return source;
+  }
+  return undefined;
+}
+
+/**
+ * Thrown when the provider refused the request on policy grounds instead of
+ * producing findings JSON. Unlike `QuotaExhaustedError`, this does not abort
+ * the run: a refusal depends on the batch's content, so other batches can
+ * proceed. This batch must fail and skip the JSON-repair follow-up, which
+ * would ask a declining model to re-emit conclusions it never produced.
+ * Investigation rejects an empty findings array from that follow-up, but
+ * revalidation still accepts an empty verdict array.
+ */
+export class AgentPolicyRefusalError extends Error {
+  readonly source: RefusalSource;
+  readonly rawMessage: string;
+
+  constructor(source: RefusalSource, rawMessage: string) {
+    super(`Agent refused the request on policy grounds (${source}): ${rawMessage.slice(0, 300)}`);
+    this.name = "AgentPolicyRefusalError";
+    this.source = source;
+    this.rawMessage = rawMessage;
+  }
+}
+
 /**
  * Vercel AI Gateway endpoints — duplicated from preflight.ts on purpose:
  * processor doesn't depend on the deepsec CLI package. Keep these in sync
@@ -757,7 +863,9 @@ export async function* runRevalidateIdRepairLoop(params: {
     let repairVerdicts: RevalidateVerdict[];
     try {
       repairVerdicts = parseRevalidateVerdicts(repairText);
-    } catch {
+    } catch (err) {
+      // A refused repair turn fails the batch, the same as a refused first turn.
+      if (err instanceof AgentPolicyRefusalError) throw err;
       rawResponses.push({ kind: "id-repair", prompt, rawText: repairText });
       yield {
         type: "thinking",
@@ -815,18 +923,39 @@ function extractArrayCandidateForRepair(jsonPayload: string): string {
   return lastClose >= 0 ? candidate.slice(0, lastClose + 1) : candidate;
 }
 
+/**
+ * Classify the text in front of the first code fence. Only a refusal or a
+ * provider error envelope at the start of the output counts, so ordinary
+ * prose before a fenced array still leaves the array as the answer.
+ */
+function classifyRefusalBeforeFence(resultText: string): RefusalSource | undefined {
+  const fence = resultText.indexOf("```");
+  if (fence <= 0) return undefined;
+  return classifyPolicyRefusal(resultText.slice(0, fence));
+}
+
 function parseAgentJsonArray(params: {
   resultText: string;
   parseFailurePrefix: string;
   nonArrayMessage: (parsed: unknown) => string;
 }): unknown[] {
   const { resultText, parseFailurePrefix, nonArrayMessage } = params;
+  // An array fenced after a provider refusal is not an analysis of the batch,
+  // even when it parses.
+  const leadingRefusal = classifyRefusalBeforeFence(resultText);
+  if (leadingRefusal) {
+    throw new AgentPolicyRefusalError(leadingRefusal, resultText);
+  }
   const jsonPayload = extractAgentJsonPayload(resultText);
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonPayload);
   } catch (strictErr) {
+    const refusalSource = classifyPolicyRefusal(resultText);
+    if (refusalSource) {
+      throw new AgentPolicyRefusalError(refusalSource, resultText);
+    }
     const repairCandidate = extractArrayCandidateForRepair(jsonPayload);
     try {
       parsed = JSON.parse(jsonrepair(repairCandidate));
@@ -840,6 +969,10 @@ function parseAgentJsonArray(params: {
     }
 
     if (!Array.isArray(parsed)) {
+      const refusalSource = classifyPolicyRefusal(JSON.stringify(parsed));
+      if (refusalSource) {
+        throw new AgentPolicyRefusalError(refusalSource, resultText);
+      }
       const excerpt = resultText.slice(0, 400).replace(/\s+/g, " ");
       throw new Error(
         `${parseFailurePrefix}: ${strictErr instanceof Error ? strictErr.message : strictErr}. ` +
@@ -852,6 +985,10 @@ function parseAgentJsonArray(params: {
   }
 
   if (!Array.isArray(parsed)) {
+    const refusalSource = classifyPolicyRefusal(jsonPayload);
+    if (refusalSource) {
+      throw new AgentPolicyRefusalError(refusalSource, resultText);
+    }
     throw new Error(nonArrayMessage(parsed));
   }
 
@@ -1031,7 +1168,10 @@ export async function* runInvestigateFieldRepairLoop(params: {
     let repaired: ParsedInvestigateResults;
     try {
       repaired = parseInvestigateResults(repairText, batch);
-    } catch {
+    } catch (err) {
+      // A refused repair turn fails the batch. Dropping the invalid findings
+      // instead would record the file as analyzed.
+      if (err instanceof AgentPolicyRefusalError) throw err;
       yield {
         type: "thinking",
         message: `${agentLabel}: field-repair response was not parseable JSON; stopping repair`,
