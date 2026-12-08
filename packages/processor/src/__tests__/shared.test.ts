@@ -3,10 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  AgentPolicyRefusalError,
   attributionHeaders,
   buildInvestigateFieldRepairPrompt,
   buildInvestigateJsonRepairPrompt,
   buildRevalidateJsonRepairPrompt,
+  classifyPolicyRefusal,
   classifyQuotaError,
   formatJsonRepairFailureDebugText,
   isGatewayBaseUrl,
@@ -197,6 +199,113 @@ describe("QuotaExhaustedError", () => {
     expect(e.rawMessage).toContain("credit balance");
     expect(e.message).toContain("anthropic-credits");
     expect(e.name).toBe("QuotaExhaustedError");
+    expect(e instanceof Error).toBe(true);
+  });
+});
+
+describe("classifyPolicyRefusal", () => {
+  it("recognizes the Claude Code usage-policy refusal (issue #92)", () => {
+    const text =
+      "API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup). Try rephrasing the request or attempting a different approach. Request ID: req_123";
+    expect(classifyPolicyRefusal(text)).toBe("anthropic-usage-policy");
+  });
+
+  it("recognizes OpenAI safety-system rejections", () => {
+    expect(classifyPolicyRefusal('{"error":{"code":"invalid_prompt"}}')).toBe(
+      "openai-safety-system",
+    );
+    expect(classifyPolicyRefusal("The prompt was rejected as a result of our safety system.")).toBe(
+      "openai-safety-system",
+    );
+  });
+
+  it("recognizes generic content-policy envelopes", () => {
+    expect(classifyPolicyRefusal('{"error":{"type":"content_policy_violation"}}')).toBe(
+      "content-policy",
+    );
+  });
+
+  it("returns undefined for ordinary malformed output and prose", () => {
+    // Strict on purpose: relabeling broken JSON as a refusal would report
+    // zero coverage where the real problem is formatting — worse than the
+    // status quo. Misses degrade to the existing fail-loud parse error.
+    expect(classifyPolicyRefusal("not JSON at all")).toBeUndefined();
+    expect(classifyPolicyRefusal('```json\n[{"filePath":')).toBeUndefined();
+    expect(classifyPolicyRefusal("")).toBeUndefined();
+    expect(classifyPolicyRefusal("You've hit your usage limit.")).toBeUndefined();
+    expect(
+      classifyPolicyRefusal("Source declares invalid_prompt and content_policy_violation"),
+    ).toBeUndefined();
+    expect(classifyPolicyRefusal("See https://www.anthropic.com/legal/aup")).toBeUndefined();
+  });
+
+  it("recognizes a CLI-prefixed provider envelope", () => {
+    expect(classifyPolicyRefusal('API Error: 400 {"error":{"code":"invalid_prompt"}}')).toBe(
+      "openai-safety-system",
+    );
+  });
+
+  it("does not classify an envelope quoted inside findings", () => {
+    const findings = [{ description: '{"error":{"code":"invalid_prompt"}}' }];
+    expect(classifyPolicyRefusal(JSON.stringify(findings))).toBeUndefined();
+  });
+
+  it("matches refusal wording only at the start of the output", () => {
+    // An analysis can quote a refusal string from the code it reviews.
+    expect(
+      classifyPolicyRefusal(
+        "api.ts forwards 'Claude Code is unable to respond to this request, which appears to violate our Usage Policy' to clients.",
+      ),
+    ).toBeUndefined();
+    expect(
+      classifyPolicyRefusal(
+        "The proxy logs that your request was rejected as a result of our safety system.",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("does not match a refusal phrase split across the message", () => {
+    expect(
+      classifyPolicyRefusal(
+        "The worker is unable to respond to this request until the usage policy flag is set.",
+      ),
+    ).toBeUndefined();
+    expect(
+      classifyPolicyRefusal(
+        "Unable to respond to this request while the usage policy cache is cold.",
+      ),
+    ).toBeUndefined();
+  });
+});
+
+const usagePolicyRefusal =
+  "API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup).";
+
+const policyRefusalOutputs = [
+  '{"error":{"code":"invalid_prompt"}}',
+  '```json\n{"error":{"type":"content_policy_violation"}}\n```',
+  '{"type":"error","error":{"type":"invalid_request_error","message":"Claude Code is unable to respond to this request, which appears to violate our Usage Policy."}}',
+  'API Error: 400 {"error":{"code":"invalid_prompt"}}',
+  '{"error":{"code":"invalid_prompt",}}',
+  "The prompt was rejected as a result of our safety system. []",
+];
+
+const quotedRefusalEvidence = [
+  "invalid_prompt",
+  "content_policy_violation",
+  "https://www.anthropic.com/legal/aup",
+  "unable to respond to this request, which appears to violate our Usage Policy",
+  "rejected as a result of our safety system",
+  '{"error":{"code":"invalid_prompt"}}',
+];
+
+describe("AgentPolicyRefusalError", () => {
+  it("carries source + raw, and the message includes both", () => {
+    const e = new AgentPolicyRefusalError("anthropic-usage-policy", "API Error: Claude Code…");
+    expect(e.source).toBe("anthropic-usage-policy");
+    expect(e.rawMessage).toContain("API Error");
+    expect(e.message).toContain("anthropic-usage-policy");
+    expect(e.name).toBe("AgentPolicyRefusalError");
     expect(e instanceof Error).toBe(true);
   });
 });
@@ -434,6 +543,91 @@ describe("parseInvestigateResults", () => {
     );
   });
 
+  it("throws AgentPolicyRefusalError (not a parse error) on a provider policy refusal", () => {
+    // A refusal must skip the model repair follow-up: the batch has no coverage.
+    const refusal =
+      "API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup). Try rephrasing the request or attempting a different approach.";
+    expect(() => parseInvestigateResults(refusal, batch)).toThrow(AgentPolicyRefusalError);
+  });
+
+  it.each(
+    policyRefusalOutputs,
+  )("classifies a provider refusal before a repair follow-up: %s", (text) => {
+    expect(() => parseInvestigateResults(text, batch)).toThrow(AgentPolicyRefusalError);
+  });
+
+  it.each(quotedRefusalEvidence)("repairs findings quoting refusal evidence: %s", (evidence) => {
+    const finding = validFinding({ description: evidence });
+    const json = JSON.stringify([{ filePath: "a.ts", findings: [finding] }]);
+    for (const prefix of ["Confirmed:\n```json\n", "Confirmed:\n", ""]) {
+      const text = `${prefix}${json.slice(0, -1)},]`;
+      const out = parseInvestigateResults(text, batch);
+      expect(out.results.find((r) => r.filePath === "a.ts")?.findings[0]?.description).toBe(
+        evidence,
+      );
+      expect(out.invalid).toEqual([]);
+    }
+  });
+
+  it("does NOT flag valid findings JSON that quotes refusal text as evidence", () => {
+    // Finding evidence is data, including when it quotes a provider refusal.
+    const finding = validFinding({
+      description:
+        "Endpoint relays the upstream string 'unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup)' verbatim to clients.",
+    });
+    const text = `\`\`\`json\n[{"filePath":"a.ts","findings":[${JSON.stringify(finding)}]}]\n\`\`\``;
+    const out = parseInvestigateResults(text, batch);
+    expect(out.results.find((r) => r.filePath === "a.ts")?.findings).toHaveLength(1);
+    expect(out.invalid).toEqual([]);
+  });
+
+  it.each([
+    ["empty array", "[]"],
+    [
+      "array that names the files",
+      '[{"filePath":"a.ts","findings":[]},{"filePath":"b.ts","findings":[]}]',
+    ],
+  ])("throws AgentPolicyRefusalError for a refusal followed by a fenced %s", (_, array) => {
+    const text = `${usagePolicyRefusal}\n\`\`\`json\n${array}\n\`\`\``;
+    expect(() => parseInvestigateResults(text, batch)).toThrow(AgentPolicyRefusalError);
+  });
+
+  it("throws AgentPolicyRefusalError for a provider error envelope followed by a fenced array", () => {
+    const text = 'API Error: 400 {"error":{"code":"invalid_prompt"}}\n```json\n[]\n```';
+    expect(() => parseInvestigateResults(text, batch)).toThrow(AgentPolicyRefusalError);
+  });
+
+  it("still detects a refusal followed by a bare []", () => {
+    expect(() => parseInvestigateResults(`${usagePolicyRefusal} []`, batch)).toThrow(
+      AgentPolicyRefusalError,
+    );
+  });
+
+  it("accepts a fenced array with or without ordinary prose in front of it", () => {
+    const json = '[{"filePath":"a.ts","findings":[]},{"filePath":"b.ts","findings":[]}]';
+    for (const prefix of ["", "Here are the results for both files:\n"]) {
+      const out = parseInvestigateResults(`${prefix}\`\`\`json\n${json}\n\`\`\``, batch);
+      expect(out.results.map((r) => r.filePath)).toEqual(["a.ts", "b.ts"]);
+    }
+  });
+
+  it("does not flag an analysis that mentions refusal wording mid-text", () => {
+    const text =
+      "I traced the proxy: it returns 'Claude Code is unable to respond to this request, which appears to violate our Usage Policy' to clients unchanged.\n" +
+      `\`\`\`json\n[{"filePath":"a.ts","findings":[${JSON.stringify(validFinding())}]}]\n\`\`\``;
+    const out = parseInvestigateResults(text, batch);
+    expect(out.results.find((r) => r.filePath === "a.ts")?.findings).toHaveLength(1);
+  });
+
+  it("reports prose that splits a refusal phrase as a parse failure, not a refusal", () => {
+    // With no JSON array in the output, the fallback reads the whole message.
+    const note =
+      "The worker is unable to respond to this request until the usage policy flag is set.";
+    expect(() => parseInvestigateResults(note, batch)).toThrow(
+      /wasn't a parseable JSON findings array/,
+    );
+  });
+
   it("salvages valid findings and reports invalid ones instead of dropping the file", () => {
     // One bad enum used to poison the whole file record downstream: the
     // read-side schema rejected the record and every valid finding in it
@@ -586,6 +780,26 @@ describe("runInvestigateFieldRepairLoop", () => {
 
     expect(ret.results.find((r) => r.filePath === "a.ts")?.findings).toEqual([]);
   });
+
+  it("fails the batch when the repair turn is a provider refusal", async () => {
+    let followUps = 0;
+    await expect(
+      drive(
+        runInvestigateFieldRepairLoop({
+          results: [{ filePath: "a.ts", findings: [validFinding() as any] }],
+          invalid: [{ filePath: "a.ts", raw: {}, issues: "severity: Required" }],
+          batch,
+          followUp: async () => {
+            followUps++;
+            return usagePolicyRefusal;
+          },
+          agentLabel: "Test",
+          agentType: "test",
+        }),
+      ),
+    ).rejects.toThrow(AgentPolicyRefusalError);
+    expect(followUps).toBe(1);
+  });
 });
 
 describe("parseRevalidateVerdicts", () => {
@@ -609,6 +823,45 @@ describe("parseRevalidateVerdicts", () => {
 
   it("throws on parse failure", () => {
     expect(() => parseRevalidateVerdicts("garbage")).toThrow(/wasn't parseable JSON/);
+  });
+
+  it("throws AgentPolicyRefusalError on a provider policy refusal", () => {
+    const refusal =
+      "API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup).";
+    expect(() => parseRevalidateVerdicts(refusal)).toThrow(AgentPolicyRefusalError);
+  });
+
+  it.each(
+    policyRefusalOutputs,
+  )("classifies a provider refusal before a repair follow-up: %s", (text) => {
+    expect(() => parseRevalidateVerdicts(text)).toThrow(AgentPolicyRefusalError);
+  });
+
+  it.each(quotedRefusalEvidence)("repairs verdicts quoting refusal evidence: %s", (evidence) => {
+    const json = JSON.stringify([
+      { filePath: "a.ts", title: "x", verdict: "true-positive", reasoning: evidence },
+    ]);
+    for (const prefix of ["Here are the verdicts:\n```json\n", "Here are the verdicts:\n", ""]) {
+      const text = `${prefix}${json.slice(0, -1)},]`;
+      expect(parseRevalidateVerdicts(text)[0]?.reasoning).toBe(evidence);
+    }
+  });
+
+  it.each([
+    ["empty array", "[]"],
+    [
+      "array that names the files",
+      '[{"filePath":"a.ts","title":"x","verdict":"false-positive","reasoning":"r"}]',
+    ],
+  ])("throws AgentPolicyRefusalError for a refusal followed by a fenced %s", (_, array) => {
+    const text = `${usagePolicyRefusal}\n\`\`\`json\n${array}\n\`\`\``;
+    expect(() => parseRevalidateVerdicts(text)).toThrow(AgentPolicyRefusalError);
+  });
+
+  it("accepts a fenced array after ordinary prose", () => {
+    const text =
+      'Here are the verdicts:\n```json\n[{"filePath":"a.ts","title":"x","verdict":"true-positive","reasoning":"r"}]\n```';
+    expect(parseRevalidateVerdicts(text)).toHaveLength(1);
   });
 });
 

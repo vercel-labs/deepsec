@@ -18,6 +18,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
+  AgentPolicyRefusalError,
   attributionHeaders,
   backoff,
   buildInvestigateJsonRepairPrompt,
@@ -957,6 +958,18 @@ export class PiAgentPlugin implements AgentPlugin {
     try {
       parsed = parseInvestigateResults(resultText, batch);
     } catch (err) {
+      if (err instanceof AgentPolicyRefusalError) {
+        writeParseFailureDebug({
+          projectId,
+          phase: "investigate",
+          agentType: this.type,
+          resultText,
+          error: err,
+          batch,
+        });
+        session?.dispose();
+        throw err;
+      }
       yield {
         type: "thinking",
         message: "Pi returned non-JSON investigation output; requesting JSON-only repair",
@@ -999,16 +1012,22 @@ export class PiAgentPlugin implements AgentPlugin {
 
     let results: InvestigateResult[] = parsed.results;
     if (parsed.invalid.length > 0) {
-      const fieldRepair = yield* runInvestigateFieldRepairLoop({
-        results,
-        invalid: parsed.invalid,
-        batch,
-        followUp: (p) => runToollessFollowUp(session, p, signal),
-        agentLabel: "Pi",
-        agentType: this.type,
-        projectId,
-      });
-      results = fieldRepair.results;
+      try {
+        const fieldRepair = yield* runInvestigateFieldRepairLoop({
+          results,
+          invalid: parsed.invalid,
+          batch,
+          followUp: (p) => runToollessFollowUp(session, p, signal),
+          agentLabel: "Pi",
+          agentType: this.type,
+          projectId,
+        });
+        results = fieldRepair.results;
+      } catch (err) {
+        // A refused repair turn fails the batch; release the session first.
+        session?.dispose();
+        throw err;
+      }
     }
 
     const refusal = await runRefusalFollowUp(session, signal);
@@ -1134,6 +1153,18 @@ export class PiAgentPlugin implements AgentPlugin {
     try {
       verdicts = parseRevalidateVerdicts(resultText);
     } catch (err) {
+      if (err instanceof AgentPolicyRefusalError) {
+        writeParseFailureDebug({
+          projectId,
+          phase: "revalidate",
+          agentType: this.type,
+          resultText,
+          error: err,
+          batch,
+        });
+        session?.dispose();
+        throw err;
+      }
       yield {
         type: "thinking",
         message: "Pi returned non-JSON revalidation output; requesting JSON-only repair",
@@ -1174,13 +1205,24 @@ export class PiAgentPlugin implements AgentPlugin {
     // Id-repair against the still-live in-memory Pi session (must run
     // before dispose()).
     const liveSession = session;
-    const repair = yield* runRevalidateIdRepairLoop({
-      expected,
-      verdicts,
-      initialRawText: resultText,
-      followUp: liveSession ? (p) => runToollessFollowUp(liveSession, p, signal) : undefined,
-      agentLabel: "Pi",
-    });
+    let repair: {
+      verdicts: RevalidateVerdict[];
+      rawResponses: RevalidateRawResponse[];
+      repairAttempts: number;
+    };
+    try {
+      repair = yield* runRevalidateIdRepairLoop({
+        expected,
+        verdicts,
+        initialRawText: resultText,
+        followUp: liveSession ? (p) => runToollessFollowUp(liveSession, p, signal) : undefined,
+        agentLabel: "Pi",
+      });
+    } catch (err) {
+      // A refused repair turn fails the batch; release the session first.
+      session?.dispose();
+      throw err;
+    }
     verdicts = repair.verdicts;
 
     const refusal = await runRefusalFollowUp(session, signal);

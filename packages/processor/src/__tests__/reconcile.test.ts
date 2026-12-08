@@ -1,6 +1,6 @@
 import type { FileRecord, Finding } from "@deepsec/core";
 import { describe, expect, it } from "vitest";
-import { runRevalidateIdRepairLoop } from "../agents/shared.js";
+import { AgentPolicyRefusalError, runRevalidateIdRepairLoop } from "../agents/shared.js";
 import type { RevalidateVerdict } from "../agents/types.js";
 import {
   type ExpectedFinding,
@@ -273,6 +273,21 @@ describe("runRevalidateIdRepairLoop", () => {
     expect(out.repairAttempts).toBe(1);
     expect(out.verdicts).toHaveLength(1);
     expect(out.rawResponses.at(-1)?.kind).toBe("id-repair");
+  });
+
+  it("fails the batch when the repair turn is a provider refusal", async () => {
+    await expect(
+      drain(
+        runRevalidateIdRepairLoop({
+          expected,
+          verdicts: [verdict({ findingId: "finding_aaa" })],
+          initialRawText: "[]",
+          followUp: async () =>
+            "API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup).",
+          agentLabel: "test",
+        }),
+      ),
+    ).rejects.toThrow(AgentPolicyRefusalError);
   });
 
   it("does nothing without a followUp channel", async () => {
