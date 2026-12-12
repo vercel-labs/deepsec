@@ -1,6 +1,6 @@
-import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { spawnCommand, spawnCommandSync } from "../command.js";
 import { createTerminalLineDecoder, packageInstallProgress } from "./output.js";
 
 export type SupportedPackageManager = "pnpm" | "npm";
@@ -9,8 +9,9 @@ function commandExists(command: SupportedPackageManager): boolean {
   // A broken package-manager shim can exist on PATH but never return (for
   // example while its global installation is being repaired). Treat that as
   // unavailable so automatic selection can fall back to the other manager.
-  const result = spawnSync(command, ["--version"], { stdio: "ignore", timeout: 3_000 });
-  return result.status === 0;
+  return (
+    spawnCommandSync(command, ["--version"], { stdio: "ignore", timeout: 3_000 })?.status === 0
+  );
 }
 
 export function selectPackageManager(
@@ -104,7 +105,7 @@ export async function ensureWorkspaceInstall(params: {
   if (params.force && before.ok) installArgs.push("--force");
   params.onProgress?.({ message: `Installing dependencies with ${packageManager}` });
   const result = await new Promise<{ status: number | null }>((resolve, reject) => {
-    const child = spawn(packageManager, installArgs, {
+    const child = spawnCommand(packageManager, installArgs, {
       cwd: workspaceDir,
       stdio: ["ignore", "pipe", "pipe"],
       env: process.env,
@@ -125,8 +126,8 @@ export async function ensureWorkspaceInstall(params: {
     };
     const stdout = createTerminalLineDecoder((line) => consumeLine("stdout", line));
     const stderr = createTerminalLineDecoder((line) => consumeLine("stderr", line));
-    child.stdout.on("data", (chunk: Buffer) => stdout.write(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderr.write(chunk));
+    child.stdout?.on("data", (chunk: Buffer) => stdout.write(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => stderr.write(chunk));
     child.once("error", reject);
     child.once("close", (status) => {
       stdout.end();

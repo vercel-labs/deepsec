@@ -40,6 +40,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { spawnCommandSync } from "../packages/deepsec/src/command.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const FIXTURES = path.join(ROOT, "fixtures/vulnerable-app");
@@ -216,18 +217,19 @@ function listDeepsecTarballs(): string[] {
  */
 function packLocalDeepsec(destDir: string): string {
   fs.mkdirSync(destDir, { recursive: true });
-  const result = spawnSync("npm", ["pack", "--silent", "--pack-destination", destDir], {
+  const result = spawnCommandSync("npm", ["pack", "--silent", "--pack-destination", destDir], {
     cwd: path.join(ROOT, "packages/deepsec"),
     encoding: "utf-8",
     timeout: 60_000,
   });
+  if (!result) throw new Error("npm pack failed: npm was not found on PATH");
   if (result.status !== 0) {
     throw new Error(
       `npm pack failed (exit ${result.status}):\nstdout: ${result.stdout}\nstderr: ${result.stderr}`,
     );
   }
   // npm pack --silent prints just the filename to stdout, e.g. `deepsec-1.1.7.tgz\n`.
-  const filename = result.stdout.trim().split("\n").pop() ?? "";
+  const filename = result.stdout.toString().trim().split(/\r?\n/).pop() ?? "";
   if (!filename?.endsWith(".tgz")) {
     throw new Error(`npm pack did not produce a .tgz (stdout: ${JSON.stringify(result.stdout)})`);
   }
@@ -259,7 +261,7 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-live-"));
       try {
         const workspaceDir = path.join(tmp, ".deepsec");
-        fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(tmp, "node_modules"), "dir");
+        fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(tmp, "node_modules"), "junction");
 
         // 1. init
         const init = runBundle(
@@ -291,7 +293,7 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         fs.symlinkSync(
           path.join(tmp, "node_modules"),
           path.join(workspaceDir, "node_modules"),
-          "dir",
+          "junction",
         );
 
         // 3. scan locally
