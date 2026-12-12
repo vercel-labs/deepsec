@@ -12,16 +12,26 @@ const OUTLAST_TSX_CLI_SIGNAL_RELAY_MS = 500;
 const BLOCKED_CHILD_GIVES_UP_MS = 10_000;
 const TSX_LOADER = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const REGISTER_HOOK = pathToFileURL(path.resolve(__dirname, "../run.ts")).href;
+const SIGNALS_VIA_STDIN = process.platform === "win32";
+const RELAY_SIGNALS_FROM_STDIN = SIGNALS_VIA_STDIN
+  ? `process.stdin.on("data", (d) => { const signal = String(d).trim(); process.emit(signal, signal); });\n`
+  : "";
 
 const children: ChildProcess[] = [];
 
 function spawnTsx(script: string, dataRoot: string) {
   const child = spawn(
     process.execPath,
-    ["--import", TSX_LOADER, "--input-type=module", "--eval", script],
+    [
+      "--import",
+      TSX_LOADER,
+      "--input-type=module",
+      "--eval",
+      `${RELAY_SIGNALS_FROM_STDIN}${script}`,
+    ],
     {
       env: { ...process.env, DEEPSEC_DATA_ROOT: dataRoot },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     },
   );
   children.push(child);
@@ -36,6 +46,11 @@ function blockUntilReleased(releaseFile: string): string {
       Atomics.wait(pause, 0, 0, 10);
     }
   `;
+}
+
+function sendSignal(child: ReturnType<typeof spawnTsx>, signal: NodeJS.Signals): void {
+  if (SIGNALS_VIA_STDIN) child.stdin.write(`${signal}\n`);
+  else child.kill(signal);
 }
 
 /**
@@ -53,7 +68,7 @@ function spawnShutdownChild(opts: {
   dataRoot: string;
   projectId: string;
   runId: string;
-}): Promise<{ child: ReturnType<typeof spawn>; ready: Promise<void> }> {
+}): Promise<{ child: ReturnType<typeof spawnTsx>; ready: Promise<void> }> {
   const script = `
     import { registerActiveRun } from ${JSON.stringify(REGISTER_HOOK)};
     registerActiveRun(${JSON.stringify(opts.projectId)}, ${JSON.stringify(opts.runId)});
@@ -157,7 +172,7 @@ describe("shutdown handler exit path", { timeout: 10_000 }, () => {
 
     const { child, ready } = await spawnShutdownChild({ dataRoot, projectId, runId });
     await ready;
-    child.kill("SIGINT");
+    sendSignal(child, "SIGINT");
     const { code } = await waitForExit(child, 5000);
     expect(code).toBe(130);
 
@@ -176,7 +191,7 @@ describe("shutdown handler exit path", { timeout: 10_000 }, () => {
 
     const { child, ready } = await spawnShutdownChild({ dataRoot, projectId, runId });
     await ready;
-    child.kill("SIGTERM");
+    sendSignal(child, "SIGTERM");
     const { code } = await waitForExit(child, 5000);
     expect(code).toBe(143);
   });
@@ -215,7 +230,7 @@ describe("shutdown handler exit path", { timeout: 10_000 }, () => {
     `;
     const child = spawnTsx(script, dataRoot);
     await waitForReady(child);
-    child.kill("SIGINT");
+    sendSignal(child, "SIGINT");
     const [{ code }] = await Promise.all([
       waitForExit(child, 5000),
       blocksUntilReleased &&

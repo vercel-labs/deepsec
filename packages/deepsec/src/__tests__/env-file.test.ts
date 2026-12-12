@@ -15,8 +15,18 @@ describe("env-file", () => {
     expect(contents).toContain('TOKEN="new value"');
     expect(contents).not.toContain("older");
     expect(parseEnvFile(contents)).toMatchObject({ TOKEN: "new value", ADDED: "line\nfeed" });
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "leaves the env file readable only by its owner",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "deepsec-env-"));
+      const file = join(dir, ".env.local");
+      await writeFile(file, "TOKEN=old\n");
+      await updateEnvFile(file, { TOKEN: "new" });
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    },
+  );
 
   it("rejects invalid variable names", async () => {
     await expect(updateEnvFile("/tmp/unused", { "BAD-NAME": "x" })).rejects.toThrow(
