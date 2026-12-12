@@ -1,18 +1,22 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-const BLOCK_PAST_TSX_SIGNAL_RELAY_MS = 100;
+const OUTLAST_TSX_CLI_SIGNAL_RELAY_MS = 500;
+const BLOCKED_CHILD_GIVES_UP_MS = 10_000;
 const TSX_LOADER = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const REGISTER_HOOK = pathToFileURL(path.resolve(__dirname, "../run.ts")).href;
 
+const children: ChildProcess[] = [];
+
 function spawnTsx(script: string, dataRoot: string) {
-  return spawn(
+  const child = spawn(
     process.execPath,
     ["--import", TSX_LOADER, "--input-type=module", "--eval", script],
     {
@@ -20,6 +24,18 @@ function spawnTsx(script: string, dataRoot: string) {
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  children.push(child);
+  return child;
+}
+
+function blockUntilReleased(releaseFile: string): string {
+  return `
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    const giveUpAt = Date.now() + ${BLOCKED_CHILD_GIVES_UP_MS};
+    while (!fs.existsSync(${JSON.stringify(releaseFile)}) && Date.now() < giveUpAt) {
+      Atomics.wait(pause, 0, 0, 10);
+    }
+  `;
 }
 
 /**
@@ -52,14 +68,18 @@ function spawnShutdownChild(opts: {
 function waitForReady(child: ReturnType<typeof spawnTsx>): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let buf = "";
+    let stderr = "";
     child.stdout.on("data", (chunk) => {
       buf += chunk.toString();
       if (buf.includes("READY")) resolve();
     });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
     child.on("error", reject);
-    child.on("exit", (code, signal) => {
+    child.on("close", (code, signal) => {
       if (!buf.includes("READY")) {
-        reject(new Error(`child exited before READY (code=${code} signal=${signal})`));
+        reject(new Error(`child exited before READY (code=${code} signal=${signal})\n${stderr}`));
       }
     });
   });
@@ -70,6 +90,10 @@ function waitForExit(
   timeoutMs: number,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   return new Promise((resolve, reject) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve({ code: child.exitCode, signal: child.signalCode });
+      return;
+    }
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error(`child did not exit within ${timeoutMs}ms (hang)`));
@@ -98,12 +122,35 @@ function writeRunningMeta(opts: { dataRoot: string; projectId: string; runId: st
   );
 }
 
-describe("shutdown handler exit path", () => {
+const dataRoots: string[] = [];
+
+function makeDataRoot(): string {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-shutdown-"));
+  dataRoots.push(dataRoot);
+  return dataRoot;
+}
+
+afterEach(async () => {
+  try {
+    for (const child of children.splice(0)) {
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) continue;
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
+  } finally {
+    for (const dataRoot of dataRoots.splice(0)) {
+      fs.rmSync(dataRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("shutdown handler exit path", { timeout: 10_000 }, () => {
   it("exits the process on SIGINT when no other handler is installed", async () => {
     // The regression this guards: attaching a SIGINT listener
     // suppresses Node's default termination. If the listener doesn't
     // call process.exit, the process hangs after Ctrl+C.
-    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-shutdown-"));
+    const dataRoot = makeDataRoot();
     const projectId = "test-proj";
     const runId = "20260101000000-aaaaaaaaaaaaaaaa";
     writeRunningMeta({ dataRoot, projectId, runId });
@@ -122,7 +169,7 @@ describe("shutdown handler exit path", () => {
   });
 
   it("exits the process on SIGTERM when no other handler is installed", async () => {
-    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-shutdown-"));
+    const dataRoot = makeDataRoot();
     const projectId = "test-proj";
     const runId = "20260101000000-bbbbbbbbbbbbbbbb";
     writeRunningMeta({ dataRoot, projectId, runId });
@@ -145,7 +192,7 @@ describe("shutdown handler exit path", () => {
     // async cleanup time and will exit itself. We simulate the
     // co-listener with a dummy that exits with a sentinel code so the
     // test can tell whose exit path fired.
-    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-shutdown-"));
+    const dataRoot = makeDataRoot();
     const projectId = "test-proj";
     const runId = "20260101000000-cccccccccccccccc";
     writeRunningMeta({ dataRoot, projectId, runId });
@@ -163,16 +210,17 @@ describe("shutdown handler exit path", () => {
         setTimeout(() => process.exit(42), 50);
       });
       process.stdout.write("READY\\n");
-      while (${blocksUntilReleased} && !fs.existsSync(${JSON.stringify(releaseFile)})) {}
+      ${blocksUntilReleased ? blockUntilReleased(releaseFile) : ""}
       setInterval(() => {}, 1000);
     `;
     const child = spawnTsx(script, dataRoot);
     await waitForReady(child);
     child.kill("SIGINT");
-    const exited = waitForExit(child, 5000);
-    await sleep(BLOCK_PAST_TSX_SIGNAL_RELAY_MS);
-    fs.writeFileSync(releaseFile, "");
-    const { code } = await exited;
+    const [{ code }] = await Promise.all([
+      waitForExit(child, 5000),
+      blocksUntilReleased &&
+        sleep(OUTLAST_TSX_CLI_SIGNAL_RELAY_MS).then(() => fs.writeFileSync(releaseFile, "")),
+    ]);
     // Sentinel proves the OTHER listener exited the process, not ours.
     expect(code).toBe(42);
 
