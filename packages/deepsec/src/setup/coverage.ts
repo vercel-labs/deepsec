@@ -75,8 +75,10 @@ export interface CoveragePolicy {
   dominantLanguageMinimumFiles: number;
   lowLanguageMatchRate: number;
   matcherMaximumSourceRatio: number;
-  /** Do not apply the ratio-only explosion gate to repositories smaller than this. */
+  /** Do not apply the strict ratio explosion gate to repositories smaller than this. */
   matcherSourceRatioMinimumFiles: number;
+  /** Maximum source-file ratio in small repositories (>= smallSurfaceFileThreshold and < matcherSourceRatioMinimumFiles). */
+  matcherSmallRepoMaximumSourceRatio: number;
   matcherMaximumFiles: number;
   uncoveredExamplesLimit: number;
 }
@@ -92,7 +94,8 @@ export const DEFAULT_COVERAGE_POLICY: Readonly<CoveragePolicy> = Object.freeze({
   dominantLanguageMinimumFiles: 50,
   lowLanguageMatchRate: 0.01,
   matcherMaximumSourceRatio: 0.2,
-  matcherSourceRatioMinimumFiles: 5,
+  matcherSourceRatioMinimumFiles: 200,
+  matcherSmallRepoMaximumSourceRatio: 0.8,
   matcherMaximumFiles: 500,
   uncoveredExamplesLimit: 5,
 } satisfies CoveragePolicy);
@@ -574,15 +577,24 @@ export function evaluateCoverage(input: EvaluateCoverageInput): CoverageReport {
     ).length;
     const sourceRatio = ratio(matchedFiles, sourceFiles.size);
     const ratioGateApplies = sourceFiles.size >= policy.matcherSourceRatioMinimumFiles;
+    const effectiveMaxRatio = ratioGateApplies
+      ? policy.matcherMaximumSourceRatio
+      : sourceFiles.size >= policy.smallSurfaceFileThreshold
+        ? (policy.matcherSmallRepoMaximumSourceRatio ?? policy.matcherMaximumSourceRatio)
+        : undefined;
     if (
       matchedFiles > policy.matcherMaximumFiles ||
-      (ratioGateApplies && sourceRatio > policy.matcherMaximumSourceRatio)
+      (effectiveMaxRatio !== undefined && sourceRatio > effectiveMaxRatio)
     ) {
+      const limitDetail =
+        effectiveMaxRatio !== undefined
+          ? `the ${policy.matcherMaximumFiles}-file or ${percent(effectiveMaxRatio)} limit`
+          : `the ${policy.matcherMaximumFiles}-file limit`;
       explosionWarnings.push({
         matcherSlug,
         matchedFiles,
         sourceRatio,
-        reason: `${matcherSlug} matches ${matchedFiles} files (${percent(sourceRatio)} of non-ignored sources), exceeding the ${policy.matcherMaximumFiles}-file or ${percent(policy.matcherMaximumSourceRatio)} limit`,
+        reason: `${matcherSlug} matches ${matchedFiles} files (${percent(sourceRatio)} of non-ignored sources), exceeding ${limitDetail}`,
       });
     }
   }
