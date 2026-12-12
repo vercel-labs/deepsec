@@ -3,9 +3,11 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
+const BLOCK_PAST_TSX_SIGNAL_RELAY_MS = 100;
 const TSX_LOADER = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const REGISTER_HOOK = pathToFileURL(path.resolve(__dirname, "../run.ts")).href;
 
@@ -133,10 +135,10 @@ describe("shutdown handler exit path", () => {
   });
 
   it.each([
-    { busyMs: 0, when: "idle" },
-    { busyMs: 300, when: "busy" },
+    { blocksUntilReleased: false, when: "idle" },
+    { blocksUntilReleased: true, when: "busy" },
   ])("defers exit when another SIGINT listener is installed and the child is $when", async ({
-    busyMs,
+    blocksUntilReleased,
   }) => {
     // When another handler is registered (the sandbox shutdown handler
     // in the real CLI), our handler must NOT exit — that handler needs
@@ -147,8 +149,10 @@ describe("shutdown handler exit path", () => {
     const projectId = "test-proj";
     const runId = "20260101000000-cccccccccccccccc";
     writeRunningMeta({ dataRoot, projectId, runId });
+    const releaseFile = path.join(dataRoot, "release");
 
     const script = `
+      import fs from "node:fs";
       import { registerActiveRun } from ${JSON.stringify(REGISTER_HOOK)};
       registerActiveRun(${JSON.stringify(projectId)}, ${JSON.stringify(runId)});
       // Install a co-listener that takes ownership of exit, like the
@@ -159,14 +163,16 @@ describe("shutdown handler exit path", () => {
         setTimeout(() => process.exit(42), 50);
       });
       process.stdout.write("READY\\n");
-      const busyUntil = Date.now() + ${busyMs};
-      while (Date.now() < busyUntil) {}
+      while (${blocksUntilReleased} && !fs.existsSync(${JSON.stringify(releaseFile)})) {}
       setInterval(() => {}, 1000);
     `;
     const child = spawnTsx(script, dataRoot);
     await waitForReady(child);
     child.kill("SIGINT");
-    const { code } = await waitForExit(child, 5000);
+    const exited = waitForExit(child, 5000);
+    await sleep(BLOCK_PAST_TSX_SIGNAL_RELAY_MS);
+    fs.writeFileSync(releaseFile, "");
+    const { code } = await exited;
     // Sentinel proves the OTHER listener exited the process, not ours.
     expect(code).toBe(42);
 
