@@ -1,6 +1,7 @@
 import type { FileRecord } from "@deepsec/core";
 import { describe, expect, it } from "vitest";
 import {
+  type CoveragePolicy,
   DEFAULT_COVERAGE_POLICY,
   type ExpandedSurfaceInventoryItem,
   evaluateCoverage,
@@ -270,39 +271,42 @@ describe("evaluateCoverage", () => {
   });
 
   it("fails only when a new matcher exceeds the strict breadth boundary", () => {
-    const files = Array.from({ length: 10 }, (_, index) => `src/routes/r${index}.ts`);
+    const files = Array.from({ length: 200 }, (_, index) => `src/routes/r${index}.ts`);
+    const surfaceFiles = files.slice(0, 40);
     const surface = expanded({
-      files,
-      representativeFiles: files.slice(0, 5),
+      files: surfaceFiles,
+      representativeFiles: surfaceFiles.slice(0, 5),
     });
     const atBoundary = evaluateCoverage({
       inventory: [surface],
       sourceFiles: files,
-      candidateRecords: files.slice(0, 5).map((file) => candidate(file)),
-      newMatcherHits: { "generated-route": files.slice(0, 2) },
+      candidateRecords: surfaceFiles.map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": files.slice(0, 40) },
       scanResult: { runId: "scan-1" },
     });
     const aboveBoundary = evaluateCoverage({
       inventory: [surface],
       sourceFiles: files,
-      candidateRecords: files.slice(0, 5).map((file) => candidate(file)),
-      newMatcherHits: { "generated-route": files.slice(0, 3) },
+      candidateRecords: surfaceFiles.map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": files.slice(0, 41) },
       scanResult: { runId: "scan-1" },
     });
 
     expect(DEFAULT_COVERAGE_POLICY.matcherMaximumSourceRatio).toBe(0.2);
-    expect(DEFAULT_COVERAGE_POLICY.matcherSourceRatioMinimumFiles).toBe(5);
+    expect(DEFAULT_COVERAGE_POLICY.matcherSourceRatioMinimumFiles).toBe(200);
+    expect(DEFAULT_COVERAGE_POLICY.matcherSmallRepoMaximumSourceRatio).toBe(0.8);
     expect(atBoundary.passed).toBe(true);
+    expect(atBoundary.explosionWarnings).toEqual([]);
     expect(aboveBoundary.passed).toBe(false);
     expect(aboveBoundary.explosionWarnings[0]).toMatchObject({
       matcherSlug: "generated-route",
-      matchedFiles: 3,
-      sourceRatio: 0.3,
+      matchedFiles: 41,
+      sourceRatio: 41 / 200,
     });
   });
 
-  it("does not reject a one-file matcher solely by ratio in a tiny repository", () => {
-    const report = evaluateCoverage({
+  it("does not reject a one-file or two-file matcher in a tiny repository below smallSurfaceFileThreshold", () => {
+    const oneFileReport = evaluateCoverage({
       inventory: [expanded()],
       sourceFiles: ["src/routes/users.ts", "src/helper.ts"],
       candidateRecords: [candidate("src/routes/users.ts")],
@@ -310,7 +314,272 @@ describe("evaluateCoverage", () => {
       scanResult: { runId: "scan-1" },
     });
 
-    expect(report.passed).toBe(true);
-    expect(report.explosionWarnings).toEqual([]);
+    expect(oneFileReport.passed).toBe(true);
+    expect(oneFileReport.explosionWarnings).toEqual([]);
+
+    const twoFileReport = evaluateCoverage({
+      inventory: [expanded()],
+      sourceFiles: ["src/routes/users.ts", "src/helper.ts"],
+      candidateRecords: [candidate("src/routes/users.ts")],
+      newMatcherHits: { "generated-route": ["src/routes/users.ts", "src/helper.ts"] },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(twoFileReport.passed).toBe(true);
+    expect(twoFileReport.explosionWarnings).toEqual([]);
+  });
+
+  it("allows legitimate broad matchers in small repos while blocking catch-all explosions above 80%", () => {
+    const smallRepoFiles = Array.from({ length: 87 }, (_, index) => `app/file_${index}.rb`);
+    const componentFiles = smallRepoFiles.slice(0, 26);
+    const smallRepoReport = evaluateCoverage({
+      inventory: [
+        expanded({
+          id: "view-components",
+          fileGlobs: ["app/file_*.rb"],
+          files: componentFiles,
+          representativeFiles: componentFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: smallRepoFiles,
+      candidateRecords: componentFiles.map((file) => candidate(file)),
+      newMatcherHits: { "component-entry": componentFiles },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(smallRepoReport.passed).toBe(true);
+    expect(smallRepoReport.explosionWarnings).toEqual([]);
+
+    const smallRepoOverCap = evaluateCoverage({
+      inventory: [
+        expanded({
+          id: "view-components",
+          fileGlobs: ["app/file_*.rb"],
+          files: componentFiles,
+          representativeFiles: componentFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: smallRepoFiles,
+      candidateRecords: componentFiles.map((file) => candidate(file)),
+      newMatcherHits: { "catch-all": smallRepoFiles.slice(0, 70) },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(smallRepoOverCap.passed).toBe(false);
+    expect(smallRepoOverCap.explosionWarnings[0]).toMatchObject({
+      matcherSlug: "catch-all",
+      matchedFiles: 70,
+      sourceRatio: 70 / 87,
+    });
+    expect(smallRepoOverCap.explosionWarnings[0]?.reason).toContain("500-file or 80% limit");
+
+    const smallRepoCatchAll = evaluateCoverage({
+      inventory: [
+        expanded({
+          id: "view-components",
+          fileGlobs: ["app/file_*.rb"],
+          files: componentFiles,
+          representativeFiles: componentFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: smallRepoFiles,
+      candidateRecords: componentFiles.map((file) => candidate(file)),
+      newMatcherHits: { "catch-all": smallRepoFiles },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(smallRepoCatchAll.passed).toBe(false);
+    expect(smallRepoCatchAll.explosionWarnings[0]?.matchedFiles).toBe(87);
+
+    const largeSurfaceSmallRepo = Array.from({ length: 150 }, (_, index) => `src/f${index}.ts`);
+    const largeSurfaceSubset = largeSurfaceSmallRepo.slice(0, 60);
+    const largeSurfaceReport = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: largeSurfaceSmallRepo.slice(0, 100),
+          representativeFiles: largeSurfaceSmallRepo.slice(0, 5),
+        }),
+      ],
+      sourceFiles: largeSurfaceSmallRepo,
+      candidateRecords: largeSurfaceSubset.map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": largeSurfaceSubset },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(largeSurfaceReport.passed).toBe(true);
+    expect(largeSurfaceReport.explosionWarnings).toEqual([]);
+
+    const belowThresholdFiles = Array.from({ length: 199 }, (_, index) => `src/f${index}.ts`);
+    const belowThresholdAtCap = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: belowThresholdFiles.slice(0, 159),
+          representativeFiles: belowThresholdFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: belowThresholdFiles,
+      candidateRecords: belowThresholdFiles.slice(0, 159).map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": belowThresholdFiles.slice(0, 159) },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(belowThresholdAtCap.passed).toBe(true);
+    expect(belowThresholdAtCap.explosionWarnings).toEqual([]);
+
+    const belowThresholdOverCap = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: belowThresholdFiles.slice(0, 160),
+          representativeFiles: belowThresholdFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: belowThresholdFiles,
+      candidateRecords: belowThresholdFiles.slice(0, 160).map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": belowThresholdFiles.slice(0, 160) },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(belowThresholdOverCap.passed).toBe(false);
+    expect(belowThresholdOverCap.explosionWarnings[0]).toMatchObject({
+      matcherSlug: "generated-route",
+      matchedFiles: 160,
+      sourceRatio: 160 / 199,
+    });
+
+    const twentyFiles = Array.from({ length: 20 }, (_, index) => `src/f${index}.ts`);
+    const atSmallRatioCap = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: twentyFiles.slice(0, 16),
+          representativeFiles: twentyFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: twentyFiles,
+      candidateRecords: twentyFiles.slice(0, 16).map((file) => candidate(file)),
+      newMatcherHits: { "broad-route": twentyFiles.slice(0, 16) },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(atSmallRatioCap.passed).toBe(true);
+    expect(atSmallRatioCap.explosionWarnings).toEqual([]);
+
+    const overSmallRatioCap = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: twentyFiles.slice(0, 16),
+          representativeFiles: twentyFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: twentyFiles,
+      candidateRecords: twentyFiles.slice(0, 16).map((file) => candidate(file)),
+      newMatcherHits: { "catch-all": twentyFiles.slice(0, 17) },
+      scanResult: { runId: "scan-1" },
+    });
+
+    expect(overSmallRatioCap.passed).toBe(false);
+    expect(overSmallRatioCap.explosionWarnings[0]).toMatchObject({
+      matcherSlug: "catch-all",
+      matchedFiles: 17,
+      sourceRatio: 17 / 20,
+    });
+  });
+
+  it("enforces custom ratio overrides and fails closed if small-repo ratio is omitted at runtime", () => {
+    const smallFiles = Array.from({ length: 10 }, (_, index) => `src/routes/r${index}.ts`);
+    const customFloorReport = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: smallFiles,
+          representativeFiles: smallFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: smallFiles,
+      candidateRecords: smallFiles.slice(0, 5).map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": smallFiles.slice(0, 3) },
+      scanResult: { runId: "scan-1" },
+      policy: {
+        ...DEFAULT_COVERAGE_POLICY,
+        matcherSourceRatioMinimumFiles: 5,
+      },
+    });
+
+    expect(customFloorReport.passed).toBe(false);
+    expect(customFloorReport.explosionWarnings[0]).toMatchObject({
+      matcherSlug: "generated-route",
+      matchedFiles: 3,
+      sourceRatio: 0.3,
+    });
+
+    const hundredFiles = Array.from({ length: 100 }, (_, index) => `src/routes/r${index}.ts`);
+    const customMaxFilesReport = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: hundredFiles.slice(0, 31),
+          representativeFiles: hundredFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: hundredFiles,
+      candidateRecords: hundredFiles.slice(0, 31).map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": hundredFiles.slice(0, 31) },
+      scanResult: { runId: "scan-1" },
+      policy: {
+        ...DEFAULT_COVERAGE_POLICY,
+        matcherMaximumFiles: 30,
+      },
+    });
+
+    expect(customMaxFilesReport.passed).toBe(false);
+    expect(customMaxFilesReport.explosionWarnings[0]).toMatchObject({
+      matcherSlug: "generated-route",
+      matchedFiles: 31,
+      sourceRatio: 0.31,
+    });
+
+    const customSmallBoundsReport = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: hundredFiles.slice(0, 61),
+          representativeFiles: hundredFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: hundredFiles,
+      candidateRecords: hundredFiles.slice(0, 61).map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": hundredFiles.slice(0, 61) },
+      scanResult: { runId: "scan-1" },
+      policy: {
+        ...DEFAULT_COVERAGE_POLICY,
+        matcherSmallRepoMaximumSourceRatio: 0.6,
+      },
+    });
+
+    expect(customSmallBoundsReport.passed).toBe(false);
+    expect(customSmallBoundsReport.explosionWarnings[0]).toMatchObject({
+      matcherSlug: "generated-route",
+      matchedFiles: 61,
+      sourceRatio: 0.61,
+    });
+
+    const { matcherSmallRepoMaximumSourceRatio: _omitted, ...legacyPolicy } =
+      DEFAULT_COVERAGE_POLICY;
+    const omittedSmallRatioReport = evaluateCoverage({
+      inventory: [
+        expanded({
+          files: hundredFiles.slice(0, 25),
+          representativeFiles: hundredFiles.slice(0, 5),
+        }),
+      ],
+      sourceFiles: hundredFiles,
+      candidateRecords: hundredFiles.slice(0, 25).map((file) => candidate(file)),
+      newMatcherHits: { "generated-route": hundredFiles.slice(0, 25) },
+      scanResult: { runId: "scan-1" },
+      policy: legacyPolicy as CoveragePolicy,
+    });
+
+    expect(omittedSmallRatioReport.passed).toBe(false);
+    expect(omittedSmallRatioReport.explosionWarnings[0]).toMatchObject({
+      matcherSlug: "generated-route",
+      matchedFiles: 25,
+      sourceRatio: 0.25,
+    });
   });
 });
