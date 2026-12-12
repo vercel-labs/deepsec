@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const REPO_ROOT = path.resolve(__dirname, "../../../../");
-const TSX_LOADER = pathToFileURL(path.join(REPO_ROOT, "node_modules/tsx/dist/loader.mjs")).href;
-const REGISTER_HOOK = path.resolve(__dirname, "../run.ts");
+const TSX_LOADER = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+const REGISTER_HOOK = pathToFileURL(path.resolve(__dirname, "../run.ts")).href;
 
 function spawnTsx(script: string, dataRoot: string) {
   return spawn(
@@ -44,7 +44,11 @@ function spawnShutdownChild(opts: {
     setInterval(() => {}, 1000);
   `;
   const child = spawnTsx(script, opts.dataRoot);
-  const ready = new Promise<void>((resolve, reject) => {
+  return Promise.resolve({ child, ready: waitForReady(child) });
+}
+
+function waitForReady(child: ReturnType<typeof spawnTsx>): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     let buf = "";
     child.stdout.on("data", (chunk) => {
       buf += chunk.toString();
@@ -57,7 +61,6 @@ function spawnShutdownChild(opts: {
       }
     });
   });
-  return Promise.resolve({ child, ready });
 }
 
 function waitForExit(
@@ -161,14 +164,7 @@ describe("shutdown handler exit path", () => {
       setInterval(() => {}, 1000);
     `;
     const child = spawnTsx(script, dataRoot);
-    await new Promise<void>((resolve, reject) => {
-      let buf = "";
-      child.stdout.on("data", (c) => {
-        buf += c.toString();
-        if (buf.includes("READY")) resolve();
-      });
-      child.on("error", reject);
-    });
+    await waitForReady(child);
     child.kill("SIGINT");
     const { code } = await waitForExit(child, 5000);
     // Sentinel proves the OTHER listener exited the process, not ours.
