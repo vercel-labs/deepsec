@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { atomicWriteFile } from "../atomic-file.js";
+import { spawnCommand, stopCommand } from "../command.js";
 import { loadEnvFile, parseEnvFile, updateEnvFile } from "../env-file.js";
 import { type SetupAction, SetupProtocolError } from "../setup/protocol.js";
 
@@ -122,7 +122,7 @@ export const runPinnedVercelCli: RunVercelCli = async (args, cwd) =>
     // `--prefix` keeps npm from reading `.npmrc`, workspaces, or `devEngines`
     // from directories above `cwd`.
     const npxArgs = ["--prefix", cwd, "--yes", `vercel@${TESTED_VERCEL_CLI_VERSION}`, ...args];
-    const child = spawn("npx", npxArgs, {
+    const child = spawnCommand("npx", npxArgs, {
       cwd,
       env: process.env,
       stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
@@ -146,7 +146,7 @@ export const runPinnedVercelCli: RunVercelCli = async (args, cwd) =>
       ? setTimeout(() => {
           child.stdout?.destroy();
           child.stderr?.destroy();
-          child.kill("SIGTERM");
+          stopCommand(child);
           fail(new Error(`vercel ${args.slice(0, 2).join(" ")} timed out after 45 seconds`));
         }, 45_000)
       : undefined;

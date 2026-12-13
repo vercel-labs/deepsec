@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   formatSetupErrorHuman,
@@ -36,14 +37,13 @@ describe("headless setup protocol", () => {
     setSetupDocumentationWorkspace("/tmp/example/.deepsec");
     const error = new SetupProtocolError({ code: "SETUP_STOPPED", message: "Stopped" });
     const payload = setupErrorPayload(error);
+    const packageRoot = path.resolve("/tmp/example/.deepsec/node_modules/deepsec");
 
     expect(payload.documentation).toMatchObject({
-      skill: "/tmp/example/.deepsec/node_modules/deepsec/SKILL.md",
-      gettingStarted: "/tmp/example/.deepsec/node_modules/deepsec/dist/docs/getting-started.md",
-      vercelSetup: "/tmp/example/.deepsec/node_modules/deepsec/dist/docs/vercel-setup.md",
+      skill: path.join(packageRoot, "SKILL.md"),
+      gettingStarted: path.join(packageRoot, "dist", "docs", "getting-started.md"),
+      vercelSetup: path.join(packageRoot, "dist", "docs", "vercel-setup.md"),
     });
-    expect(formatSetupErrorHuman(error)).toContain(
-      "cat '/tmp/example/.deepsec/node_modules/deepsec/SKILL.md'",
-    );
+    expect(formatSetupErrorHuman(error)).toContain(`cat '${path.join(packageRoot, "SKILL.md")}'`);
   });
 });

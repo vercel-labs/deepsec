@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ensureVercelLink, readWorkspaceLink, runPinnedVercelCli } from "../auth/vercel-link.js";
 import { SetupProtocolError } from "../setup/protocol.js";
+import { nodeLauncher, useFakeBin } from "./fake-bin.js";
 
 describe("Vercel project link", () => {
   it("writes an exact-workspace link for the non-interactive triple", async () => {
@@ -262,17 +263,18 @@ describe("Vercel project link", () => {
     expect(contents).not.toContain("SECRET_PROJECT_ENV");
   });
 
-  it("pins npm's project prefix to the CLI working directory", async () => {
-    const bin = await mkdtemp(join(tmpdir(), "deepsec-fake-npx-"));
-    const cwd = await mkdtemp(join(tmpdir(), "deepsec-vercel-cwd-"));
-    await writeFile(join(bin, "npx"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
-    const originalPath = process.env.PATH;
-    process.env.PATH = `${bin}${delimiter}${originalPath}`;
-    try {
-      const result = await runPinnedVercelCli(["teams", "list", "--format=json"], cwd);
-      expect(result.stdout.split("\n").slice(0, 3)).toEqual(["--prefix", cwd, "--yes"]);
-    } finally {
-      process.env.PATH = originalPath;
-    }
+  describe("pinned Vercel CLI", () => {
+    const bin = useFakeBin();
+
+    it("pins npm's project prefix to the CLI working directory", async () => {
+      const cwd = await mkdtemp(join(tmpdir(), "deepsec-vercel-cwd-"));
+      bin.add("npx", nodeLauncher("for (const arg of process.argv.slice(1)) console.log(arg)"));
+      try {
+        const result = await runPinnedVercelCli(["teams", "list", "--format=json"], cwd);
+        expect(result.stdout.split(/\r?\n/).slice(0, 3)).toEqual(["--prefix", cwd, "--yes"]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
   });
 });

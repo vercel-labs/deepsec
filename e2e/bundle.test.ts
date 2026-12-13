@@ -30,7 +30,7 @@ function makeWorkspace(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-bundle-"));
   // Symlink the repo's node_modules so the temp workspace can resolve
   // `deepsec/config` (workspace symlink) and the externalized native deps.
-  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "dir");
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "junction");
   return dir;
 }
 
@@ -165,8 +165,9 @@ export default defineConfig({
     const sampleDir = path.join(ROOT, "samples/webapp");
     // Symlink node_modules so the sample's `deepsec/config` import resolves.
     const link = path.join(sampleDir, "node_modules");
-    if (!fs.existsSync(link)) {
-      fs.symlinkSync(path.join(ROOT, "node_modules"), link, "dir");
+    const createdLink = !fs.existsSync(link);
+    if (createdLink) {
+      fs.symlinkSync(path.join(ROOT, "node_modules"), link, "junction");
     }
     try {
       const { status, stdout, stderr } = runBundle(
@@ -186,7 +187,7 @@ export default defineConfig({
       expect(stdout).toContain("webapp-debug-flag");
       expect(stdout).toContain("webapp-route-no-rate-limit");
     } finally {
-      fs.rmSync(link, { force: true });
+      if (createdLink) fs.unlinkSync(link);
       fs.rmSync(path.join(sampleDir, "data"), { recursive: true, force: true });
     }
   });
@@ -625,7 +626,11 @@ export default defineConfig({
 
       // Symlink node_modules so the freshly-init'd workspace can resolve
       // `deepsec/config` during config evaluation by jiti.
-      fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(workspace, "node_modules"), "dir");
+      fs.symlinkSync(
+        path.join(ROOT, "node_modules"),
+        path.join(workspace, "node_modules"),
+        "junction",
+      );
 
       const scan = runBundle(["scan", "--project-id", "my-app"], { cwd: workspace });
       expect(scan.status, `scan: ${scan.stdout}\n${scan.stderr}`).toBe(0);
@@ -657,7 +662,11 @@ export default defineConfig({
       const configSrc = fs.readFileSync(path.join(workspace, "deepsec.config.ts"), "utf-8");
       expect(configSrc).toContain('root: ".."');
 
-      fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(workspace, "node_modules"), "dir");
+      fs.symlinkSync(
+        path.join(ROOT, "node_modules"),
+        path.join(workspace, "node_modules"),
+        "junction",
+      );
 
       // No --project-id, no --root: both auto-resolve from the loaded config.
       const scan = runBundle(["scan"], { cwd: workspace });
@@ -695,7 +704,11 @@ export default defineConfig({
     fs.writeFileSync(path.join(targetRoot, "x.ts"), "export const y = 1;\n");
     try {
       runBundle(["init", workspace, targetRoot, "--scaffold-only"]);
-      fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(workspace, "node_modules"), "dir");
+      fs.symlinkSync(
+        path.join(ROOT, "node_modules"),
+        path.join(workspace, "node_modules"),
+        "junction",
+      );
       // No --project-id flag — config has one project, auto-resolved.
       const { status, stdout, stderr } = runBundle(["scan"], { cwd: workspace });
       expect(status, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);
@@ -715,7 +728,11 @@ export default defineConfig({
     fs.mkdirSync(b);
     try {
       runBundle(["init", workspace, a, "--scaffold-only"]);
-      fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(workspace, "node_modules"), "dir");
+      fs.symlinkSync(
+        path.join(ROOT, "node_modules"),
+        path.join(workspace, "node_modules"),
+        "junction",
+      );
       // Append a second project entry above the marker.
       const cfgPath = path.join(workspace, "deepsec.config.ts");
       const orig = fs.readFileSync(cfgPath, "utf-8");

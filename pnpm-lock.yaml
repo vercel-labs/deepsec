@@ -63,6 +63,9 @@ importers:
       '@vercel/sandbox':
         specifier: ^1.9.0
         version: 1.10.0
+      cross-spawn:
+        specifier: ^7.0.6
+        version: 7.0.6
       ink:
         specifier: ^7.1.1
         version: 7.1.1(@types/react@19.2.18)(react@19.2.8)
@@ -88,6 +91,9 @@ importers:
       '@deepsec/scanner':
         specifier: workspace:*
         version: link:../scanner
+      '@types/cross-spawn':
+        specifier: ^6.0.6
+        version: 6.0.6
       '@types/react':
         specifier: ^19.2.18
         version: 19.2.18
@@ -5361,6 +5367,12 @@ packages:
     dependencies:
       '@types/deep-eql': 4.0.2
       assertion-error: 2.0.1
+    dev: true
+
+  /@types/cross-spawn@6.0.6:
+    resolution: {integrity: sha512-fXRhhUkG4H3TQk5dBhQ7m/JDdSNHKwR2BBia62lhwEIq9xGiQKLxd6LymNhn47SjXhsUEPmxi+PKw2OkW4LLjA==}
+    dependencies:
+      '@types/node': 25.9.4
     dev: true
 
   /@types/d3-array@3.2.2:

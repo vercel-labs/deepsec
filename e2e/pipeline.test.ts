@@ -172,7 +172,9 @@ describe("pipeline e2e", () => {
     }
   });
 
-  it("init → scan → process → revalidate with a stub agent plugin", () => {
+  it("init → scan → process → revalidate with a stub agent plugin", {
+    timeout: process.platform === "win32" ? 180_000 : undefined,
+  }, () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-pipeline-"));
     try {
       const workspaceDir = path.join(tmp, ".deepsec");
@@ -181,7 +183,7 @@ describe("pipeline e2e", () => {
       // workspace dir so deepsec.config.ts (which imports
       // `deepsec/config`) and the bundled CLI's jiti loader can resolve
       // the package without a real `pnpm install` round-trip.
-      fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(tmp, "node_modules"), "dir");
+      fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(tmp, "node_modules"), "junction");
 
       // 1. Scaffold-only init; this test exercises the later commands directly.
       const init = runBundle(
@@ -201,7 +203,7 @@ describe("pipeline e2e", () => {
       fs.symlinkSync(
         path.join(tmp, "node_modules"),
         path.join(workspaceDir, "node_modules"),
-        "dir",
+        "junction",
       );
 
       // 3. scan — auto-resolves project-id since there's only one project

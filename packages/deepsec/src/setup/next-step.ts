@@ -60,16 +60,26 @@ export function buildFixPrompt(options: {
   ];
 }
 
+export function commandExitCode(result: {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+}): number {
+  if (result.status !== null) return result.status;
+  const signalNumber = result.signal ? constants.signals[result.signal] : undefined;
+  return signalNumber === undefined ? 1 : 128 + signalNumber;
+}
+
 function runWorkspaceCommand(workspaceDir: string, args: string[]): number {
   const cli = path.join(workspaceDir, "node_modules", "deepsec", "dist", "cli.mjs");
   // The results screen gave up the setup lock, so another setup may have started since.
   const releaseSetupLock = acquireSetupLock(workspaceDir);
   try {
-    const { status, signal } = spawnSync(process.execPath, [cli, ...args], {
-      cwd: workspaceDir,
-      stdio: "inherit",
-    });
-    return status ?? (signal ? 128 + constants.signals[signal] : 1);
+    return commandExitCode(
+      spawnSync(process.execPath, [cli, ...args], {
+        cwd: workspaceDir,
+        stdio: "inherit",
+      }),
+    );
   } finally {
     releaseSetupLock();
   }

@@ -636,7 +636,7 @@ describe("writeParseFailureDebug", () => {
       batch: [],
     });
     expect(written).toBeDefined();
-    expect(written!).toMatch(/\/demo\/debug\/parse-error-investigate-.*\.txt$/);
+    expect(written).toMatch(/[\\/]demo[\\/]debug[\\/]parse-error-investigate-.*\.txt$/);
     const body = fs.readFileSync(written!, "utf-8");
     expect(body).toContain("# phase: investigate");
     expect(body).toContain("# agentType: claude-agent-sdk");

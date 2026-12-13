@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -64,6 +65,16 @@ function renderSample(scenario: (typeof PROMPT_SAMPLE_SCENARIOS)[number], prompt
 }
 
 describe("prompt-samples/ fixtures stay in sync with the assembler + agent layer", () => {
+  it("are checked out with LF line endings on every platform", () => {
+    const files = fs.readdirSync(SAMPLES_DIR).filter((name) => name.endsWith(".md"));
+    const result = spawnSync("git", ["check-attr", "eol", "--", ...files], {
+      cwd: SAMPLES_DIR,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    for (const file of files) expect(result.stdout).toContain(`${file}: eol: lf`);
+  });
+
   // When set, the test rewrites the fixtures on disk instead of asserting.
   // Use this whenever the assembler, highlights, or agent layer
   // intentionally change shape — review the diff in the PR.
