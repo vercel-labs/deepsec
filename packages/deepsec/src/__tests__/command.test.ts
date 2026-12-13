@@ -9,7 +9,7 @@ import {
   spawnCommandSync,
   stopCommand,
 } from "../command.js";
-import { nodeLauncher, useFakeBin } from "./fake-bin.js";
+import { isRunning, nodeLauncher, useFakeBin, waitFor } from "./fake-bin.js";
 
 const onWindows = process.platform === "win32";
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
@@ -23,24 +23,6 @@ function tempDir(prefix: string): string {
 
 function windowsHost(env: NodeJS.ProcessEnv, files: string[]) {
   return { platform: "win32" as const, env, exists: (file: string) => files.includes(file) };
-}
-
-function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function waitFor(check: () => boolean, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return check();
 }
 
 function sourceFiles(dir: string): string[] {
@@ -225,6 +207,37 @@ describe.runIf(onWindows)("Windows launchers", () => {
     stopCommand(child);
 
     expect(await waitFor(() => !isRunning(grandchild), 10_000)).toBe(true);
+  }, 30_000);
+
+  it.each([
+    { taskkill: "can't start", fakeTaskkill: undefined },
+    { taskkill: "exits with an error", fakeTaskkill: "where.exe" },
+  ])("kills the command itself when taskkill $taskkill", async ({ fakeTaskkill }) => {
+    const systemRoot = tempDir("deepsec-system-root-");
+    fs.mkdirSync(path.join(systemRoot, "System32"));
+    if (fakeTaskkill) {
+      fs.copyFileSync(
+        path.join(process.env.SystemRoot ?? "", "System32", fakeTaskkill),
+        path.join(systemRoot, "System32", "taskkill.exe"),
+      );
+    }
+    const child = spawnCommand("node", ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    await new Promise((resolve) => child.once("spawn", resolve));
+    const originalSystemRoot = process.env.SystemRoot;
+    process.env.SystemRoot = systemRoot;
+    try {
+      stopCommand(child);
+    } finally {
+      if (originalSystemRoot === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = originalSystemRoot;
+    }
+    try {
+      expect(
+        await waitFor(() => child.exitCode !== null || child.signalCode !== null, 10_000),
+      ).toBe(true);
+    } finally {
+      child.kill();
+    }
   }, 30_000);
 });
 

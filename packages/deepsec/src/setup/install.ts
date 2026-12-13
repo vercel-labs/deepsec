@@ -1,26 +1,41 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawnCommand, spawnCommandSync } from "../command.js";
+import { resolveCommand, spawnCommand, stopCommand } from "../command.js";
 import { createTerminalLineDecoder, packageInstallProgress } from "./output.js";
 
 export type SupportedPackageManager = "pnpm" | "npm";
 
-function commandExists(command: SupportedPackageManager): boolean {
+export async function commandExists(
+  command: SupportedPackageManager,
+  timeoutMs = 3_000,
+): Promise<boolean> {
   // A broken package-manager shim can exist on PATH but never return (for
   // example while its global installation is being repaired). Treat that as
   // unavailable so automatic selection can fall back to the other manager.
-  return (
-    spawnCommandSync(command, ["--version"], { stdio: "ignore", timeout: 3_000 })?.status === 0
-  );
+  if (resolveCommand(command) === undefined) return false;
+  const child = spawnCommand(command, ["--version"], { stdio: "ignore" });
+  return await new Promise((resolve) => {
+    const settle = (available: boolean) => {
+      clearTimeout(timer);
+      resolve(available);
+    };
+    const timer = setTimeout(() => {
+      stopCommand(child);
+      settle(false);
+    }, timeoutMs);
+    child.once("error", () => settle(false));
+    child.once("exit", (code) => settle(code === 0));
+  });
 }
 
-export function selectPackageManager(
+export async function selectPackageManager(
   workspaceDir: string,
   explicit?: SupportedPackageManager,
-  isAvailable: (command: SupportedPackageManager) => boolean = commandExists,
-): SupportedPackageManager {
+  isAvailable: (command: SupportedPackageManager) => Promise<boolean> = (command) =>
+    commandExists(command),
+): Promise<SupportedPackageManager> {
   if (explicit) {
-    if (!isAvailable(explicit)) {
+    if (!(await isAvailable(explicit))) {
       throw new Error(`Requested package manager ${explicit} is not available on PATH`);
     }
     return explicit;
@@ -37,9 +52,9 @@ export function selectPackageManager(
   } catch {}
   const ua = process.env.npm_config_user_agent ?? "";
   preferred ??= ua.startsWith("npm/") ? "npm" : "pnpm";
-  if (isAvailable(preferred)) return preferred;
+  if (await isAvailable(preferred)) return preferred;
   const fallback = preferred === "pnpm" ? "npm" : "pnpm";
-  if (isAvailable(fallback)) return fallback;
+  if (await isAvailable(fallback)) return fallback;
   throw new Error("Deepsec requires pnpm or npm, but neither command is available on PATH");
 }
 
@@ -87,7 +102,7 @@ export async function ensureWorkspaceInstall(params: {
 }): Promise<{ packageManager: SupportedPackageManager; version: string; installed: boolean }> {
   const workspaceDir = path.resolve(params.workspaceDir);
   reconcilePnpmWorkspace(workspaceDir);
-  const packageManager = selectPackageManager(workspaceDir, params.packageManager);
+  const packageManager = await selectPackageManager(workspaceDir, params.packageManager);
   const before = probeWorkspaceInstall(workspaceDir);
   if (before.ok && !params.force) {
     return { packageManager, version: before.version!, installed: false };

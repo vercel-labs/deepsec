@@ -115,7 +115,7 @@ export function stopCommand(child: ChildProcess): void {
     const result = spawnSync(taskkill, ["/pid", String(child.pid), "/T", "/F"], {
       stdio: "ignore",
     });
-    if (!result.error) return;
+    if (result.status === 0) return;
   }
   child.kill("SIGTERM");
 }
