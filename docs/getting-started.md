@@ -129,6 +129,16 @@ pnpm deepsec export --format md-dir --out ./findings
 expensive AI stage. All of these resume cleanly if interrupted, and
 re-running them only looks at work that isn't done yet.
 
+To cap what one `process` run may spend, pass `--max-cost-usd`:
+
+```bash
+pnpm deepsec process --max-cost-usd 10
+```
+
+When the batches it has finished reach the limit, `process` stops claiming
+new ones, cancels the batches still running, and exits 0. Run it again to
+continue with the remaining files.
+
 ## Using your own API key
 
 You don't need a Vercel account to use deepsec with your own API key.

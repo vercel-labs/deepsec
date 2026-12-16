@@ -75,6 +75,21 @@ function parseCsv(v: string | undefined): string[] | undefined {
   return parts.length > 0 ? parts : undefined;
 }
 
+function printCost(totalCostUsd: number | undefined): void {
+  if (totalCostUsd !== undefined) console.log(`  Cost: $${totalCostUsd.toFixed(2)}`);
+}
+
+function costLimitMessage(
+  limit: { limitUsd: number; actualUsd: number },
+  totalCostUsd: number | undefined,
+): string {
+  const spent = totalCostUsd ?? limit.actualUsd;
+  return [
+    `${YELLOW}Stopped at the $${limit.limitUsd.toFixed(2)} cost limit; completed batches cost $${spent.toFixed(2)}.${RESET}`,
+    `${DIM}Batches cancelled at the limit are not included in that total.${RESET}`,
+  ].join("\n");
+}
+
 export async function processCommand(opts: {
   projectId?: string;
   runId?: string;
@@ -93,6 +108,8 @@ export async function processCommand(opts: {
   concurrency?: number;
   filter?: string;
   batchSize?: number;
+  /** Stop claiming new batches once completed batches cost this many USD. */
+  maxCostUsd?: number;
   root?: string;
   manifest?: string;
   onlySlugs?: string;
@@ -172,6 +189,9 @@ async function processStandardMode(opts: Parameters<typeof processCommand>[0]) {
   }
   if (onlySlugs) console.log(`  Only slugs: ${onlySlugs.join(", ")}`);
   if (skipSlugs) console.log(`  Skip slugs: ${skipSlugs.join(", ")}`);
+  if (opts.maxCostUsd !== undefined) {
+    console.log(`  Cost limit: $${opts.maxCostUsd.toFixed(2)}`);
+  }
   console.log();
 
   const result = await processRun({
@@ -191,12 +211,14 @@ async function processStandardMode(opts: Parameters<typeof processCommand>[0]) {
     manifestPath: opts.manifest,
     onlySlugs,
     skipSlugs,
+    maxCostUsd: opts.maxCostUsd,
     onProgress: logProgress,
   });
 
   console.log(`${GREEN}Processing complete.${RESET} Run: ${BOLD}${result.runId}${RESET}`);
   console.log(`  Analyses: ${result.analysisCount}`);
   console.log(`  Findings: ${result.findingCount}`);
+  printCost(result.totalCostUsd);
   if (result.errorBatchCount > 0) {
     console.log(`  ${RED}Errored batches: ${result.errorBatchCount}${RESET}`);
   }
@@ -216,6 +238,15 @@ async function processStandardMode(opts: Parameters<typeof processCommand>[0]) {
       }),
     );
     process.exit(1);
+  }
+
+  // A cost-limit stop is a resumable checkpoint, not a failure. Batches
+  // still running at the limit are cancelled and their files marked
+  // `error`; unclaimed files stay `pending`. The next run picks up both.
+  if (result.costLimitReached) {
+    console.log(costLimitMessage(result.costLimitReached, result.totalCostUsd));
+    console.log(`${DIM}Run the same command again to process the remaining files.${RESET}`);
+    return;
   }
 
   // Standard-mode parity with direct-mode: a run that crashed agent
@@ -347,12 +378,14 @@ async function processDirectMode(opts: Parameters<typeof processCommand>[0]) {
     rootPathOverride: rootPath,
     filePaths: resolved.filePaths,
     source: resolved.sourceLabel,
+    maxCostUsd: opts.maxCostUsd,
     onProgress: logProgress,
   });
 
   console.log(`${GREEN}Processing complete.${RESET} Run: ${BOLD}${result.runId}${RESET}`);
   console.log(`  Analyses: ${result.analysisCount}`);
   console.log(`  Findings: ${result.findingCount}`);
+  printCost(result.totalCostUsd);
   if (result.errorBatchCount > 0) {
     console.log(`  ${RED}Errored batches: ${result.errorBatchCount}${RESET}`);
   }
@@ -366,6 +399,15 @@ async function processDirectMode(opts: Parameters<typeof processCommand>[0]) {
         projectId,
       }),
     );
+    process.exit(1);
+  }
+
+  // In direct mode the file list is the review. Stopping at the cost
+  // limit leaves some of it unreviewed, so it can't pass as clean.
+  if (result.costLimitReached) {
+    console.log();
+    console.log(costLimitMessage(result.costLimitReached, result.totalCostUsd));
+    console.log(`${RED}Not every file was reviewed — exiting 1.${RESET}`);
     process.exit(1);
   }
 

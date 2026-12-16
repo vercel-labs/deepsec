@@ -44,6 +44,7 @@ function runBundle(args: string[], cwd: string): RunResult {
 
 function readAllRecords(dir: string): Array<{
   filePath: string;
+  status: string;
   findings: Array<{
     title: string;
     severity: string;
@@ -53,6 +54,7 @@ function readAllRecords(dir: string): Array<{
 }> {
   const out: Array<{
     filePath: string;
+    status: string;
     findings: Array<{
       title: string;
       severity: string;
@@ -109,6 +111,7 @@ const stub = {
       })),
       meta: {
         durationMs: 1,
+        costUsd: 1,
         usage: {
           inputTokens: 1,
           outputTokens: 1,
@@ -165,6 +168,43 @@ function injectStubPlugin(configPath: string): void {
   fs.writeFileSync(configPath, patched);
 }
 
+/**
+ * Scaffold a workspace for the fixture app under `tmp`, register the
+ * stub agent plugin, and run `scan`. Returns the workspace directory.
+ */
+function setupStubWorkspace(tmp: string): string {
+  const workspaceDir = path.join(tmp, ".deepsec");
+
+  // Symlink the source repo's node_modules into both tmp/ and the
+  // workspace dir so deepsec.config.ts (which imports
+  // `deepsec/config`) and the bundled CLI's jiti loader can resolve
+  // the package without a real `pnpm install` round-trip.
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(tmp, "node_modules"), "dir");
+
+  // Scaffold-only init; the tests exercise the later commands directly.
+  const init = runBundle(
+    ["init", workspaceDir, FIXTURES, "--id", "fixture", "--scaffold-only"],
+    tmp,
+  );
+  expect(init.status, `init stderr: ${init.stderr}\nstdout: ${init.stdout}`).toBe(0);
+  expect(fs.existsSync(path.join(workspaceDir, "deepsec.config.ts"))).toBe(true);
+  expect(fs.existsSync(path.join(workspaceDir, "data/fixture/project.json"))).toBe(true);
+
+  // Drop the stub plugin + register it in the config
+  fs.writeFileSync(path.join(workspaceDir, "stub-plugin.mjs"), STUB_PLUGIN_SOURCE);
+  injectStubPlugin(path.join(workspaceDir, "deepsec.config.ts"));
+
+  // Make node_modules visible from the workspace (jiti resolves
+  // `deepsec/config` against the cwd's node_modules).
+  fs.symlinkSync(path.join(tmp, "node_modules"), path.join(workspaceDir, "node_modules"), "dir");
+
+  // scan — auto-resolves project-id since there's only one project
+  const scan = runBundle(["scan"], workspaceDir);
+  expect(scan.status, `scan stderr: ${scan.stderr}\nstdout: ${scan.stdout}`).toBe(0);
+  expect(fs.existsSync(path.join(workspaceDir, "data/fixture/files"))).toBe(true);
+  return workspaceDir;
+}
+
 describe("pipeline e2e", () => {
   beforeAll(() => {
     if (!fs.existsSync(BUNDLE)) {
@@ -175,40 +215,9 @@ describe("pipeline e2e", () => {
   it("init → scan → process → revalidate with a stub agent plugin", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-pipeline-"));
     try {
-      const workspaceDir = path.join(tmp, ".deepsec");
-
-      // Symlink the source repo's node_modules into both tmp/ and the
-      // workspace dir so deepsec.config.ts (which imports
-      // `deepsec/config`) and the bundled CLI's jiti loader can resolve
-      // the package without a real `pnpm install` round-trip.
-      fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(tmp, "node_modules"), "dir");
-
-      // 1. Scaffold-only init; this test exercises the later commands directly.
-      const init = runBundle(
-        ["init", workspaceDir, FIXTURES, "--id", "fixture", "--scaffold-only"],
-        tmp,
-      );
-      expect(init.status, `init stderr: ${init.stderr}\nstdout: ${init.stdout}`).toBe(0);
-      expect(fs.existsSync(path.join(workspaceDir, "deepsec.config.ts"))).toBe(true);
-      expect(fs.existsSync(path.join(workspaceDir, "data/fixture/project.json"))).toBe(true);
-
-      // 2. Drop the stub plugin + register it in the config
-      fs.writeFileSync(path.join(workspaceDir, "stub-plugin.mjs"), STUB_PLUGIN_SOURCE);
-      injectStubPlugin(path.join(workspaceDir, "deepsec.config.ts"));
-
-      // Make node_modules visible from the workspace (jiti resolves
-      // `deepsec/config` against the cwd's node_modules).
-      fs.symlinkSync(
-        path.join(tmp, "node_modules"),
-        path.join(workspaceDir, "node_modules"),
-        "dir",
-      );
-
-      // 3. scan — auto-resolves project-id since there's only one project
-      const scan = runBundle(["scan"], workspaceDir);
-      expect(scan.status, `scan stderr: ${scan.stderr}\nstdout: ${scan.stdout}`).toBe(0);
+      // 1–3. init, stub plugin, scan
+      const workspaceDir = setupStubWorkspace(tmp);
       const filesDir = path.join(workspaceDir, "data/fixture/files");
-      expect(fs.existsSync(filesDir)).toBe(true);
 
       // 4. process --agent stub — should pick up the plugin's agent
       const proc = runBundle(["process", "--agent", "stub"], workspaceDir);
@@ -301,6 +310,50 @@ describe("pipeline e2e", () => {
       const status = runBundle(["status"], workspaceDir);
       expect(status.status, `status stderr: ${status.stderr}`).toBe(0);
       expect(status.stdout).toContain("fixture");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+  it("process --max-cost-usd stops at the cost limit, exits 0, and resumes on the next run", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-cost-limit-"));
+    try {
+      const workspaceDir = setupStubWorkspace(tmp);
+      const filesDir = path.join(workspaceDir, "data/fixture/files");
+      const total = readAllRecords(filesDir).length;
+      expect(total, "fixture should yield several candidate files").toBeGreaterThan(2);
+
+      // The stub reports $1 per batch. One file per batch, one batch at a
+      // time: a $1 limit stops after the first batch.
+      const args = [
+        "process",
+        "--agent",
+        "stub",
+        "--concurrency",
+        "1",
+        "--batch-size",
+        "1",
+        "--max-cost-usd",
+        "1",
+      ];
+      const first = runBundle(args, workspaceDir);
+      expect(first.status, `process stderr: ${first.stderr}\nstdout: ${first.stdout}`).toBe(0);
+      expect(first.stdout).toContain("Cost limit: $1.00");
+      expect(first.stdout).toContain("Cost: $1.00");
+      expect(first.stdout).toContain(
+        "Stopped at the $1.00 cost limit; completed batches cost $1.00.",
+      );
+      const afterFirst = readAllRecords(filesDir);
+      expect(afterFirst.filter((r) => r.analysisHistory.length > 0)).toHaveLength(1);
+      expect(afterFirst.filter((r) => r.status === "pending")).toHaveLength(total - 1);
+
+      // Re-running the same command resumes with the next pending file.
+      const second = runBundle(args, workspaceDir);
+      expect(second.status, `process stderr: ${second.stderr}\nstdout: ${second.stdout}`).toBe(0);
+      expect(second.stdout).toContain("Stopped at the $1.00 cost limit");
+      const afterSecond = readAllRecords(filesDir);
+      expect(afterSecond.filter((r) => r.analysisHistory.length > 0)).toHaveLength(2);
+      expect(afterSecond.filter((r) => r.status === "pending")).toHaveLength(total - 2);
+      expect(afterSecond.every((r) => r.analysisHistory.length <= 1)).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
