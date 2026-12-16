@@ -329,6 +329,11 @@ program
   .option("--concurrency <n>", "Batches to process in parallel (default: cores - 1)", parseInt)
   .option("--filter <prefix>", "Only process files matching this path prefix")
   .option("--batch-size <n>", "Files per batch (default: 5)", parseInt)
+  .option(
+    "--max-cost-usd <n>",
+    "Stop claiming new batches once completed batches cost this many USD; re-run to resume",
+    parsePositiveNumber,
+  )
   .option("--root <path>", "Override rootPath from project.json (for sandbox execution)")
   .option(
     "--manifest <path>",
